@@ -1,0 +1,4 @@
+StartVR.local.ps1
+update-staging/
+update-backups/
+*.tmp

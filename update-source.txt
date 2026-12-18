@@ -1,0 +1,2 @@
+# Where Start VR looks for updates (latest.json + zip). Set by tools\Publish-Update.ps1 -SetSource.
+https://github.com/DrMitchel/StartVR/releases/latest/download

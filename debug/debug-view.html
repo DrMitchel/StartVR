@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Debug VR - live tracking view</title>
+<style>
+  :root { --bg:#14171c; --card:#1c2128; --line:#2c333d; --text:#eef1f5; --dim:#97a1af;
+          --ok:#46c06a; --warn:#e0a83a; --bad:#ef6a5e; --accent:#6aa9ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:17px/1.5 "Segoe UI",system-ui,sans-serif; }
+  button { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 20px; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); } .dim { color:var(--dim); }
+
+  /* ---------- simple view ---------- */
+  #simple { max-width:880px; margin:0 auto; padding:28px 20px 40px; }
+  #simple h1 { font-size:22px; font-weight:600; margin:0; }
+  #simple .sub { color:var(--dim); margin:2px 0 22px; }
+  .status { display:flex; gap:18px; align-items:flex-start; background:var(--card); border:1px solid var(--line); border-radius:16px; padding:22px 24px; }
+  .dot { width:22px; height:22px; border-radius:50%; flex:none; margin-top:6px; background:var(--dim); }
+  .dot.ok { background:var(--ok); } .dot.warn { background:var(--warn); } .dot.bad { background:var(--bad); }
+  .status h2 { margin:0 0 4px; font-size:24px; font-weight:600; }
+  .status p { margin:4px 0 0; }
+  .try { margin-top:10px !important; padding:10px 14px; background:#232a33; border-radius:10px; }
+  .chips { display:flex; flex-wrap:wrap; gap:10px; margin:20px 0; }
+  .chip { display:flex; align-items:center; gap:8px; padding:8px 14px; border-radius:999px; background:var(--card); border:1px solid var(--line); }
+  .chip i { width:10px; height:10px; border-radius:50%; display:inline-block; }
+  .row { display:flex; gap:20px; align-items:flex-start; flex-wrap:wrap; }
+  .pic { flex:1 1 380px; }
+  .pic canvas { width:100%; max-width:460px; background:#101318; border-radius:14px; display:block; }
+  .actions { flex:1 1 280px; display:flex; flex-direction:column; gap:12px; }
+  .actions button { text-align:left; }
+  .actions .big { background:#3a2f17; border-color:var(--warn); }
+  .actions small { display:block; color:var(--dim); font-size:14px; }
+  .wizard { display:none; margin-top:20px; background:var(--card); border:1px solid var(--accent); border-radius:16px; padding:20px 24px; }
+  .wizard h3 { margin:0 0 8px; font-size:20px; }
+  .count { font-size:44px; font-weight:600; margin:6px 0; }
+  .wizard .btns { display:flex; gap:10px; margin-top:12px; }
+  #toggle { margin-top:28px; background:none; border:none; color:var(--dim); text-decoration:underline; padding:4px 0; font-size:15px; }
+  #done { display:none; position:fixed; inset:0; background:rgba(10,12,15,.92); align-items:center; justify-content:center; text-align:center; }
+  #done div { max-width:520px; padding:30px; }
+  #done h2 { font-size:28px; margin:0 0 10px; }
+  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--card); border:1px solid var(--accent); padding:12px 18px; border-radius:12px; display:none; max-width:90vw; }
+
+  /* ---------- details (for helpers) ---------- */
+  #details { display:none; font-size:13px; line-height:1.4; padding:0 10px 20px; border-top:1px solid var(--line); }
+  #details header { display:flex; align-items:center; gap:10px; padding:10px 4px; flex-wrap:wrap; }
+  #details button { font-size:13px; padding:5px 10px; border-radius:6px; }
+  .pill { padding:2px 8px; border-radius:10px; background:var(--card); border:1px solid var(--line); color:var(--dim); }
+  .pill.live { color:var(--ok); border-color:var(--ok); } .pill.sim { color:var(--warn); border-color:var(--warn); } .pill.err { color:var(--bad); border-color:var(--bad); }
+  .grid { display:grid; grid-template-columns:minmax(420px,1.25fr) minmax(380px,1fr); gap:10px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px; min-width:0; }
+  section h4 { font-size:12px; margin:0 0 8px; color:var(--dim); text-transform:uppercase; letter-spacing:.05em; }
+  .views { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .views canvas { width:100%; background:#0c0f12; border-radius:6px; display:block; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  th, td { text-align:left; padding:3px 5px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--dim); font-weight:600; } td.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .events { max-height:300px; overflow:auto; }
+  .finding { border-left:3px solid var(--line); padding:6px 10px; margin-bottom:8px; background:#171b21; }
+  .finding.high { border-color:var(--bad); } .finding.medium { border-color:var(--warn); } .finding.low { border-color:var(--accent); }
+  .finding b { display:block; } .finding .adv { color:var(--dim); margin-top:3px; }
+  .full { grid-column:1 / -1; }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:4px; vertical-align:-1px; }
+  .legend { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:6px; color:var(--dim); font-size:12px; }
+</style>
+</head>
+<body>
+
+<!-- ======================= SIMPLE VIEW ======================= -->
+<div id="simple">
+  <h1>VR tracking check</h1>
+  <div class="sub" id="sub">Watching your headset, controllers and trackers. Just play normally.</div>
+
+  <div class="status">
+    <div class="dot" id="sDot"></div>
+    <div>
+      <h2 id="sTitle">Starting...</h2>
+      <p id="sText">Connecting to your VR devices.</p>
+      <p class="try" id="sTry" style="display:none"></p>
+      <p class="dim" id="sMore" style="display:none"></p>
+    </div>
+  </div>
+
+  <div class="chips" id="chips"></div>
+
+  <div class="row">
+    <div class="pic">
+      <canvas id="simpleTop" width="460" height="460"></canvas>
+      <div class="dim" style="font-size:14px;margin-top:6px">Your play area, seen from above</div>
+    </div>
+    <div class="actions">
+      <button class="big" id="glitchBtn">It just glitched!<small>Press this the moment something looks wrong in VR (or press M).</small></button>
+      <button id="stillBtn">Check for reflections<small>A 30 second test. You put everything down and step away.</small></button>
+      <button id="finishBtn">Finish<small>Saves the results so someone can look at them.</small></button>
+    </div>
+  </div>
+
+  <div class="wizard" id="wizard">
+    <h3 id="wTitle"></h3>
+    <div id="wText"></div>
+    <div class="count" id="wCount"></div>
+    <div class="btns" id="wBtns"></div>
+  </div>
+
+  <button id="toggle">Show details (for helpers)</button>
+</div>
+
+<!-- ======================= DETAILS (helpers) ======================= -->
+<div id="details">
+  <header>
+    <b>Details</b>
+    <span id="mode" class="pill">connecting...</span>
+    <span id="rate" class="pill">- Hz</span>
+    <span id="uptime" class="pill">0:00</span>
+    <span style="flex:1"></span>
+    <button data-test="still:30">Still test (30 s)</button>
+    <button data-test="walk:60">Walk test (60 s)</button>
+    <button data-test="ir:30">Headset IR test (30 s)</button>
+    <button id="stopTest">Stop test</button>
+    <button id="resetBtn">Reset counters</button>
+    <button id="saveBtn">Save report</button>
+  </header>
+  <div class="grid">
+    <section>
+      <h4>Live positions (trails = last 4 s; grid = 1 m)</h4>
+      <div class="views">
+        <div><canvas id="top" width="560" height="560"></canvas><div class="dim">Top-down</div></div>
+        <div><canvas id="side" width="560" height="560"></canvas><div class="dim">Side (height)</div></div>
+      </div>
+      <div class="legend" id="legend"></div>
+    </section>
+    <section>
+      <h4>All findings</h4>
+      <div id="causes" class="legend" style="margin:0 0 8px"></div>
+      <div id="diagnosis"></div>
+    </section>
+    <section class="full">
+      <h4>Devices</h4>
+      <table>
+        <thead><tr><th>Device</th><th>Tracking</th><th>Status</th><th class="num">Jitter now</th><th class="num">Jitter avg</th>
+          <th class="num">Jumps</th><th class="num">Biggest</th><th class="num">Lost</th><th class="num">Freezes</th><th class="num">Battery</th><th>Serial</th></tr></thead>
+        <tbody id="devices"></tbody>
+      </table>
+      <div class="dim" style="margin-top:6px">Jitter is measured only while a device rests still (good lighthouse tracking: under 0.5 mm). Jumps = moved further than its own speed explains.
+        Walk test: wear everything and walk the whole area; red dots on the map show where tracking breaks. Headset IR test: run the Still test with the headset in the room facing the devices, then again with it covered/off.</div>
+    </section>
+    <section>
+      <h4>Guided test results</h4>
+      <div id="testResults" class="dim">None yet.</div>
+    </section>
+    <section>
+      <h4>Event log</h4>
+      <div class="events"><table><thead><tr><th>Time</th><th>Device</th><th>What</th><th class="num">Size</th><th>Likely cause</th></tr></thead><tbody id="events"></tbody></table></div>
+    </section>
+    <section class="full">
+      <h4>Software check</h4>
+      <div id="software" class="dim">Loading...</div>
+    </section>
+  </div>
+</div>
+
+<div id="done"><div><h2>All done</h2><p>The results are saved. You can close this page and the black window.</p><p class="dim" id="donePath"></p></div></div>
+<div id="toast"></div>
+
+<script>
+"use strict";
+var COLORS = ["#6aa9ff","#46c06a","#f0883e","#bc8cff","#ff7b72","#e3b341","#39c5cf","#db61a2","#8b949e","#a5d6ff","#7ee787","#ffa657"];
+// Plain-language text for each kind of problem ({d} = device name)
+var FRIENDLY = {
+  headset:     ["The headset is losing its place", "When this happens everything around you jumps, so your hands look like they fly off.", "Turn on more lights, close the curtains if sun shines in, cover mirrors, and gently wipe the cameras on the front of the headset."],
+  calibration: ["Your hands and body drift away from the headset", "The headset and the base stations are no longer lined up.", "Redo the calibration in Space Calibrator. For a permanent fix, ask your helper about putting a tracker on the headset."],
+  basedrift:   ["Your hands and body drift away from the headset", "The headset and the base stations are slowly sliding apart.", "Redo the calibration in Space Calibrator, and check the base stations are fixed firmly."],
+  playspace:   ["The whole room moved", "Everything moved at once - something is moving the play area.", "Check OVR Advanced Settings: a button may be set to move or turn the play area."],
+  optical:     ["{d} jumps around", "Only this one is affected, so it is something in the room, not the computer.", "Cover mirrors, windows, shiny furniture and TV screens near where it happens."],
+  noise:       ["{d} is a bit shaky", "It wobbles even when it is not moving.", "Cover shiny surfaces nearby and make sure the base stations can see it clearly."],
+  radio:       ["{d} keeps cutting out", "It stops for a moment and then carries on - this is the wireless signal.", "Move its little USB receiver closer to where you play, on a USB extension cable."],
+  battery:     ["{d} needs charging", "", "Plug it in to charge."],
+  all_lost:    ["The base stations lost everything for a moment", "Everything they track dropped out at the same time.", "Check both base stations are switched on, are not blocked, and are not in direct sunlight."],
+  occlusion:   ["Short drop-outs now and then", "This is normal when your body blocks the base stations for a moment.", ""]
+};
+var CAUSE = {
+  headset:["Headset tracking","bad"], calibration:["Space Calibrator shift","bad"], playspace:["Playspace moved","warn"],
+  optical:["Reflection / occlusion","warn"], radio:["Wireless dropout","warn"], all_lost:["Base stations lost","bad"],
+  occlusion:["Short tracking loss","dim"], other_tracking:["Other","dim"], user:["You marked a glitch","warn"], pending:["analysing...","dim"]
+};
+var state = null, lastEventId = 0, view = { cx:0, cz:0, scale:90 }, flashes = [], lossDots = [], finished = false, detailsOpen = false;
+var wizard = null;
+
+function $(id){ return document.getElementById(id); }
+function esc(s){ return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c];}); }
+function fmt(n,d){ return (n==null||n<0) ? "-" : Number(n).toFixed(d==null?1:d); }
+function clock(t){ t=Math.max(0,Math.floor(t)); return Math.floor(t/60)+":"+("0"+(t%60)).slice(-2); }
+function toast(msg){ var t=$("toast"); t.textContent=msg; t.style.display="block"; clearTimeout(toast.h); toast.h=setTimeout(function(){t.style.display="none";},6000); }
+function get(path, cb){ var x=new XMLHttpRequest(); x.open("GET",path,true); x.timeout=4000;
+  x.onload=function(){ if(x.status==200){ try{ cb && cb(JSON.parse(x.responseText)); }catch(e){} } };
+  x.onerror=x.ontimeout=function(){ if(finished) return; $("sDot").className="dot"; $("sTitle").textContent="The check has stopped";
+    $("sText").textContent="The black Debug VR window was closed. Start Debug VR again to continue."; $("sTry").style.display="none";
+    $("mode").className="pill err"; $("mode").textContent="probe stopped"; }; x.send(); }
+function colorFor(d){ return COLORS[d.index % COLORS.length]; }
+function friendlyName(d){
+  if (d.class==1) return "Headset";
+  if (d.class==2) return d.role=="left" ? "Left hand" : d.role=="right" ? "Right hand" : "Controller";
+  if (d.class==3) { var m=/^Tracker (.*?)\s*\(/.exec(d.name); return m && m[1] ? "Tracker ("+m[1]+")" : d.name; }
+  return d.name;
+}
+
+var pollTimer = setInterval(poll, 150); poll();
+function poll(){ if(!finished) get("/state", function(s){ state=s; render(); }); }
+get("/software", renderSoftware);
+
+$("glitchBtn").onclick = function(){ get("/mark"); toast("Thanks - noted. If nothing shows up here, the game probably stuttered; the tracking itself was fine."); };
+document.addEventListener("keydown", function(e){ if(e.key=="m"||e.key=="M"){ $("glitchBtn").click(); } });
+$("finishBtn").onclick = function(){ get("/finish", function(r){ finished=true; clearInterval(pollTimer); $("donePath").textContent = r.path || ""; $("done").style.display="flex"; }); };
+$("toggle").onclick = function(){ detailsOpen=!detailsOpen; $("details").style.display = detailsOpen?"block":"none"; $("toggle").textContent = detailsOpen ? "Hide details" : "Show details (for helpers)"; if(detailsOpen) $("details").scrollIntoView({behavior:"smooth"}); };
+$("resetBtn").onclick = function(){ get("/reset"); lossDots=[]; };
+$("saveBtn").onclick = function(){ get("/save", function(r){ toast(r.path ? "Report saved: "+r.path : "Could not save the report"); }); };
+$("stopTest").onclick = function(){ get("/stoptest"); };
+Array.prototype.forEach.call(document.querySelectorAll("[data-test]"), function(b){
+  b.onclick = function(){ get("/test?name="+encodeURIComponent(b.getAttribute("data-test"))); toast("Test started: "+b.textContent); };
+});
+
+// ---------- reflections check (step by step) ----------
+function showWizard(title, text, count, buttons){
+  $("wizard").style.display="block"; $("wTitle").textContent=title; $("wText").innerHTML=text; $("wCount").textContent=count||"";
+  var b=$("wBtns"); b.innerHTML="";
+  (buttons||[]).forEach(function(x){ var e=document.createElement("button"); e.textContent=x[0]; e.onclick=x[1]; b.appendChild(e); });
+  $("wizard").scrollIntoView({behavior:"smooth", block:"nearest"});
+}
+function closeWizard(){ if(wizard && wizard.timer) clearInterval(wizard.timer); wizard=null; $("wizard").style.display="none"; }
+$("stillBtn").onclick = function(){
+  closeWizard();
+  showWizard("Check for reflections",
+    "1. Put both controllers and the trackers down where you normally play (on the floor or a chair).<br>2. Take the headset off and put it down too.<br>3. Press Start, then step away and don't touch anything for 30 seconds.",
+    "", [["Start", startStill], ["Cancel", closeWizard]]);
+};
+function startStill(){
+  wizard = { phase:"ready", left:10, tests: state ? state.state.tests.length : 0 };
+  showWizard("Step away now", "Starting in a moment. Don't touch anything.", wizard.left, [["Cancel", function(){ get("/stoptest"); closeWizard(); }]]);
+  wizard.timer = setInterval(function(){
+    wizard.left--;
+    if (wizard.phase=="ready") {
+      $("wCount").textContent = wizard.left;
+      if (wizard.left<=0) { wizard.phase="run"; wizard.left=30; get("/test?name=still:30");
+        $("wTitle").textContent="Checking... keep everything still"; $("wText").textContent="Just wait. This takes 30 seconds."; }
+    } else if (wizard.phase=="run") {
+      $("wCount").textContent = Math.max(0, wizard.left);
+      if (wizard.left<=-3) { clearInterval(wizard.timer); stillResult(); }
+    }
+  }, 1000);
+}
+function stillResult(){
+  var tests = state ? state.state.tests : [], t = tests.length > wizard.tests ? tests[tests.length-1] : null;
+  if (!t) { showWizard("The check did not finish", "Please try again.", "", [["OK", closeWizard]]); return; }
+  var moved=[], bad=[], checked=0;
+  t.devices.forEach(function(d){
+    var dev = state.state.devices.filter(function(x){return x.index==d.index;})[0], n = dev ? friendlyName(dev) : d.name;
+    if (!dev || !dev.lighthouse) return;          // reflections only affect base-station-tracked devices
+    checked++;
+    if (/MOVED/.test(d.verdict)) moved.push(n);
+    else if (/jump|loss|freeze|noisy|spike/.test(d.verdict)) bad.push(n);
+  });
+  var html;
+  if (bad.length >= 3 && bad.length == checked - moved.length)
+    html = "<b class='warn'>Everything shifted at the same time.</b><br>That is not reflections - the headset and the base stations are losing their alignment. Follow the tip at the top of the page.";
+  else if (bad.length) html = "<b class='warn'>"+esc(bad.join(", "))+"</b> moved by itself while nothing was touching it.<br>That usually means reflections: cover mirrors, windows, shiny surfaces and TV screens near it, then try again.";
+  else html = "<b class='ok'>Everything stayed perfectly still.</b> No reflection problems where the devices are now.";
+  if (moved.length) html += "<br><span class='dim'>"+esc(moved.join(", "))+" got moved during the test, so it could not be checked - try again if you like.</span>";
+  showWizard("Result", html, "", [["OK", closeWizard], ["Try again", function(){ $("stillBtn").click(); }]]);
+}
+
+// ---------- rendering ----------
+function render(){
+  var s = state.state;
+  newEvents(s);
+  renderSimple(s);
+  if (detailsOpen) {
+    $("mode").className = "pill " + (state.mode=="simulate" ? "sim" : "live");
+    $("mode").textContent = state.mode=="simulate" ? "SIMULATION (fake data)" : "LIVE from SteamVR";
+    $("rate").textContent = Math.round(state.rate) + " Hz"; $("uptime").textContent = clock(state.uptime);
+    drawDetailViews(s); renderDevices(s); renderEvents(s); renderCauses(s); renderDiagnosis(s); renderTests(s);
+  }
+}
+
+function newEvents(s){
+  s.events.forEach(function(e){ if(e.id>lastEventId){ lastEventId=e.id;
+    if(e.pos){ if(e.type=="lost"||e.type=="freeze"||(e.type=="jump"&&e.cause=="optical")) lossDots.push({p:e.pos, type:e.type});
+      flashes.push({p:e.pos, t:performance.now(), c: e.type=="jump"?"#ef6a5e":"#e0a83a"}); } } });
+  if (lossDots.length>400) lossDots.splice(0, lossDots.length-400);
+}
+
+function deviceMood(d, s){
+  if (d.status=="disconnected") return ["dim","off"];
+  if (d.status=="frozen") return ["bad","cutting out"];
+  if (d.status!="ok") return ["bad","lost"];
+  for (var i=s.events.length-1;i>=0;i--){ var e=s.events[i]; if (s.t-e.t>15) break;
+    // only problems that are really THIS device's own (not a whole-room shift)
+    if (e.device==d.index && (/^(optical|radio|other_tracking)$/.test(e.cause) || (d.class==1 && e.cause=="headset"))) return ["warn","jumpy"]; }
+  if (d.battery>=0 && d.battery<0.15 && !d.charging) return ["warn","charge me"];
+  return ["ok","good"];
+}
+
+function renderSimple(s){
+  if (state.mode=="simulate") $("sub").textContent = "DEMO MODE - these are pretend devices with pretend problems.";
+  // devices
+  var h="";
+  s.devices.forEach(function(d){ var m=deviceMood(d,s), c = m[0]=="ok"?"var(--ok)":m[0]=="warn"?"var(--warn)":m[0]=="bad"?"var(--bad)":"var(--dim)";
+    if (d.class==4 && m[0]!="bad") return;     // base stations only when something is wrong with them
+    h += '<span class="chip"><i style="background:'+c+'"></i>'+esc(friendlyName(d))+' <span class="'+m[0]+'">'+m[1]+'</span></span>'; });
+  $("chips").innerHTML = h;
+  // status
+  var dot=$("sDot"), title=$("sTitle"), text=$("sText"), tr=$("sTry"), more=$("sMore");
+  var serious = s.diagnosis.filter(function(f){ return f.severity!="low"; });
+  if (!s.devices.length) { dot.className="dot"; title.textContent="Waiting for your devices..."; text.textContent="Make sure the headset and controllers are switched on."; tr.style.display="none"; more.style.display="none"; }
+  else if (!serious.length) {
+    dot.className="dot ok";
+    title.textContent = "Tracking looks good";
+    text.textContent = state.uptime < 60 ? "Nothing has gone wrong so far. Keep playing normally - this page keeps watching." : "Nothing has gone wrong. Keep playing normally - this page keeps watching.";
+    tr.style.display="none"; more.style.display="none";
+  } else {
+    var f = serious[0], fr = FRIENDLY[f.key] || [f.title, "", f.advice];
+    var dev = f.device ? f.device.replace("Left controller","Left hand").replace("Right controller","Right hand") : "";
+    dot.className = "dot " + (f.severity=="high" ? "bad" : "warn");
+    title.textContent = fr[0].replace("{d}", dev || "One device");
+    text.textContent = fr[1];
+    if (fr[2]) { tr.style.display="block"; tr.innerHTML = "<b>Try this:</b> " + esc(fr[2]); } else tr.style.display="none";
+    if (serious.length>1) { more.style.display="block"; more.textContent = "Also found " + (serious.length-1) + " other thing" + (serious.length>2?"s":"") + " - fix this one first."; }
+    else more.style.display="none";
+  }
+  drawSimple(s);
+}
+
+function bounds(s){
+  var minx=1e9,maxx=-1e9,minz=1e9,maxz=-1e9,n=0;
+  s.devices.forEach(function(d){ if(d.status=="disconnected") return; minx=Math.min(minx,d.p[0]);maxx=Math.max(maxx,d.p[0]);minz=Math.min(minz,d.p[2]);maxz=Math.max(maxz,d.p[2]);n++; });
+  if(!n) return;
+  var cx=(minx+maxx)/2, cz=(minz+maxz)/2, span=Math.max(maxx-minx, maxz-minz, 3)+1;
+  view.cx += (cx-view.cx)*0.05; view.cz += (cz-view.cz)*0.05; view.span = view.span ? view.span + (span-view.span)*0.05 : span;
+}
+
+var simpleView = { cx:0, cz:0, span:3 };
+function drawSimple(s){
+  bounds(s);   // (used by the details view)
+  // simple picture: zoom on the person, base stations left out
+  var minx=1e9,maxx=-1e9,minz=1e9,maxz=-1e9,n=0;
+  s.devices.forEach(function(d){ if(d.status=="disconnected"||d.class==4) return; minx=Math.min(minx,d.p[0]);maxx=Math.max(maxx,d.p[0]);minz=Math.min(minz,d.p[2]);maxz=Math.max(maxz,d.p[2]);n++; });
+  if (n) { var span=Math.max(maxx-minx, maxz-minz, 2.5)+0.8;
+    simpleView.cx += ((minx+maxx)/2-simpleView.cx)*0.03; simpleView.cz += ((minz+maxz)/2-simpleView.cz)*0.03; simpleView.span += (span-simpleView.span)*0.03; }
+  var c=$("simpleTop"), ctx=c.getContext("2d"), W=c.width, H=c.height, sc=W/simpleView.span;
+  var ox=W/2-simpleView.cx*sc, oy=H/2-simpleView.cz*sc;
+  function px(p){ return [ox+p[0]*sc, oy+p[2]*sc]; }
+  ctx.clearRect(0,0,W,H);
+  ctx.strokeStyle="#1b2028"; ctx.lineWidth=1; ctx.beginPath();
+  for(var i=-20;i<=20;i++){ ctx.moveTo(ox+i*sc,0); ctx.lineTo(ox+i*sc,H); ctx.moveTo(0,oy+i*sc); ctx.lineTo(W,oy+i*sc); } ctx.stroke();
+  ctx.font="14px Segoe UI, sans-serif";
+  var order = s.devices.filter(function(d){ return d.status!="disconnected" && d.class!=4; })
+                       .sort(function(a,b){ return (a.class==1?0:a.class==2?1:2) - (b.class==1?0:b.class==2?1:2); });
+  var dots=[];
+  order.forEach(function(d){      // 1) dots
+    var m=deviceMood(d,s), col = m[0]=="ok" ? "#46c06a" : m[0]=="warn" ? "#e0a83a" : "#ef6a5e";
+    var q=px(d.p), r = d.class==1 ? 10 : 8;
+    ctx.fillStyle=col; ctx.beginPath(); ctx.arc(q[0],q[1],r,0,7); ctx.fill();
+    dots.push([q[0]-r, q[1]-r, 2*r, 2*r]);
+  });
+  var taken = dots.slice();
+  function free(b){ return !taken.some(function(o){ return b[0] < o[0]+o[2] && o[0] < b[0]+b[2] && b[1] < o[1]+o[3] && o[1] < b[1]+b[3]; }); }
+  order.forEach(function(d){      // 2) labels, right or left of the dot, skipped if no room
+    var q=px(d.p), r = d.class==1 ? 10 : 8, name=friendlyName(d), w=ctx.measureText(name).width;
+    var cands = [[q[0]+r+5, q[1]-9, w, 18], [q[0]-r-5-w, q[1]-9, w, 18], [q[0]-w/2, q[1]-r-22, w, 18], [q[0]-w/2, q[1]+r+4, w, 18]];
+    for (var k=0;k<cands.length;k++){ var b=cands[k];
+      if (b[0] >= 2 && b[0]+b[2] <= W-2 && b[1] >= 0 && b[1]+b[3] <= H && free(b)) { taken.push(b); ctx.fillStyle="#c9d1db"; ctx.fillText(name, b[0], b[1]+14); break; } }
+  });
+}
+// ---------- details rendering ----------
+function grid(ctx, W, H, ox, oy, sc){
+  ctx.strokeStyle="#1c232c"; ctx.lineWidth=1; ctx.beginPath();
+  var x0=Math.floor((-ox)/sc)-1, x1=Math.ceil((W-ox)/sc)+1;
+  for(var i=x0;i<=x1;i++){ var x=ox+i*sc; ctx.moveTo(x,0); ctx.lineTo(x,H); }
+  var y0=Math.floor((-oy)/sc)-1, y1=Math.ceil((H-oy)/sc)+1;
+  for(var j=y0;j<=y1;j++){ var y=oy+j*sc; ctx.moveTo(0,y); ctx.lineTo(W,y); }
+  ctx.stroke();
+}
+function drawDetailViews(s){
+  var now=performance.now();
+  flashes = flashes.filter(function(f){ return now-f.t < 1500; });
+  [["top"],["side"]].forEach(function(v){
+    var c=$(v[0]), ctx=c.getContext("2d"), W=c.width, H=c.height, sc=W/(view.span||4);
+    var isTop = v[0]=="top";
+    var ox = W/2 - view.cx*sc, oy = isTop ? H/2 - view.cz*sc : H*0.85;
+    function px(p){ return [ox + p[0]*sc, isTop ? oy + p[2]*sc : oy - p[1]*sc]; }
+    ctx.clearRect(0,0,W,H); grid(ctx,W,H,ox,oy,sc);
+    if(!isTop){ ctx.strokeStyle="#39424e"; ctx.beginPath(); ctx.moveTo(0,oy); ctx.lineTo(W,oy); ctx.stroke(); ctx.fillStyle="#5c6773"; ctx.fillText("floor",6,oy-4); }
+    if(isTop) lossDots.forEach(function(d){ var q=px(d.p); ctx.fillStyle = d.type=="jump" ? "rgba(239,106,94,.55)" : "rgba(224,168,58,.55)"; ctx.beginPath(); ctx.arc(q[0],q[1],4,0,7); ctx.fill(); });
+    s.devices.forEach(function(d){
+      if(d.status=="disconnected") return;
+      var col=colorFor(d);
+      if(d.trail && d.trail.length>1){ ctx.strokeStyle=col; ctx.globalAlpha=.45; ctx.lineWidth=1.5; ctx.beginPath();
+        d.trail.forEach(function(p,i){ var q=px(p); if(i) ctx.lineTo(q[0],q[1]); else ctx.moveTo(q[0],q[1]); }); ctx.stroke(); ctx.globalAlpha=1; }
+      var q=px(d.p), r = d.class==1?9 : d.class==4?7 : 6;
+      ctx.fillStyle = d.status=="ok" ? col : "#30363d"; ctx.strokeStyle = d.status=="ok" ? "#0c0f12" : col; ctx.lineWidth=2;
+      ctx.beginPath();
+      if(d.class==4){ ctx.rect(q[0]-r,q[1]-r,2*r,2*r); } else if(d.class==3){ ctx.moveTo(q[0],q[1]-r); ctx.lineTo(q[0]+r,q[1]+r); ctx.lineTo(q[0]-r,q[1]+r); ctx.closePath(); } else ctx.arc(q[0],q[1],r,0,7);
+      ctx.fill(); ctx.stroke();
+      if(d.class==1 && isTop){
+        var x=d.q[0],y=d.q[1],z=d.q[2],w=d.q[3];
+        var fx=-(2*(x*z+w*y)), fz=-(1-2*(x*x+y*y)); var l=Math.sqrt(fx*fx+fz*fz)||1;
+        ctx.strokeStyle=col; ctx.lineWidth=2; ctx.beginPath(); ctx.moveTo(q[0],q[1]); ctx.lineTo(q[0]+fx/l*22,q[1]+fz/l*22); ctx.stroke(); }
+      if(d.status!="ok"){ ctx.fillStyle="#ef6a5e"; ctx.fillText(d.status.replace("_"," "), q[0]+r+3, q[1]+4); }
+    });
+    flashes.forEach(function(f){ var q=px(f.p), a=1-(now-f.t)/1500; ctx.strokeStyle=f.c; ctx.globalAlpha=a; ctx.lineWidth=3; ctx.beginPath(); ctx.arc(q[0],q[1],10+(1-a)*25,0,7); ctx.stroke(); ctx.globalAlpha=1; });
+  });
+  var lg="";
+  s.devices.forEach(function(d){ lg += '<span><span class="sw" style="background:'+colorFor(d)+'"></span>'+esc(d.name)+'</span>'; });
+  lg += '<span>circle = headset/controller, triangle = tracker, square = base station, red dots = where jumps/losses happened</span>';
+  $("legend").innerHTML = lg;
+}
+function statusCell(d){
+  var map = {ok:["ok","tracking"], out_of_range:["bad","out of range"], not_tracking:["bad","not tracking"], rotation_only:["bad","rotation only"], frozen:["bad","FROZEN"], disconnected:["dim","disconnected"], unknown:["dim","?"]};
+  var m = map[d.status] || ["dim",d.status]; return '<td class="'+m[0]+'">'+m[1]+(d.still && d.status=="ok" ? " (still)" : "")+'</td>';
+}
+function jitClass(j){ return j<0?"dim": j>1.0?"bad": j>0.5?"warn":"ok"; }
+function renderDevices(s){
+  var h="";
+  s.devices.forEach(function(d){
+    var bat = d.battery>=0 ? Math.round(d.battery*100)+"%"+(d.charging?" +":"") : "-";
+    h += '<tr><td><span class="sw" style="background:'+colorFor(d)+'"></span>'+esc(d.name)+' <span class="dim">'+esc(d.model)+'</span></td>'
+      + '<td class="dim">'+esc(d.system)+'</td>' + statusCell(d)
+      + '<td class="num '+jitClass(d.jitterMm)+'">'+(d.jitterMm<0?"-":fmt(d.jitterMm,2)+" mm")+'</td>'
+      + '<td class="num '+jitClass(d.jitterAvgMm)+'">'+(d.jitterAvgMm<0?"-":fmt(d.jitterAvgMm,2)+" mm")+'</td>'
+      + '<td class="num '+(d.jumps?"warn":"")+'">'+d.jumps+'</td>'
+      + '<td class="num">'+(d.maxJumpCm>0?fmt(d.maxJumpCm)+" cm":"-")+'</td>'
+      + '<td class="num '+(d.dropouts?"warn":"")+'">'+d.dropouts+(d.lostSec>0?' <span class="dim">('+fmt(d.lostSec)+'s)</span>':'')+'</td>'
+      + '<td class="num '+(d.freezes?"bad":"")+'">'+d.freezes+'</td>'
+      + '<td class="num '+(d.battery>=0 && d.battery<0.15 && !d.charging ? "bad":"")+'">'+bat+'</td><td class="dim">'+esc(d.serial)+'</td></tr>';
+  });
+  $("devices").innerHTML = h || '<tr><td colspan="11" class="dim">No devices.</td></tr>';
+}
+function renderEvents(s){
+  var h="";
+  s.events.slice(-120).reverse().forEach(function(e){
+    var c = CAUSE[e.cause] || [e.cause,"dim"];
+    var size = e.type=="jump" ? fmt(e.magnitude)+" cm" : e.type=="spike" ? fmt(e.magnitude)+" m/s" : (e.type=="lost"||e.type=="freeze") ? fmt(e.magnitude,2)+" s" : "";
+    h += '<tr title="'+esc(e.detail)+'"><td class="dim">'+clock(e.t)+'</td><td>'+esc(e.deviceName)+'</td><td>'+esc(e.type)+(e.test?' <span class="dim">['+esc(e.test)+']</span>':'')+'</td><td class="num">'+size+'</td><td class="'+c[1]+'">'+esc(c[0])+(e.type=="mark"?' <span class="dim">'+esc(e.detail)+'</span>':'')+'</td></tr>';
+  });
+  $("events").innerHTML = h || '<tr><td colspan="5" class="dim">No events yet.</td></tr>';
+}
+function renderCauses(s){
+  var h="";
+  Object.keys(s.causes).sort(function(a,b){return s.causes[b]-s.causes[a];}).forEach(function(k){
+    var c=CAUSE[k]||[k,"dim"]; h += '<span class="pill '+c[1]+'">'+esc(c[0])+': '+s.causes[k]+'</span>'; });
+  $("causes").innerHTML = h;
+}
+function renderDiagnosis(s){
+  if(!s.diagnosis.length){ $("diagnosis").innerHTML='<div class="dim">No problems detected so far.</div>'; return; }
+  var h="";
+  s.diagnosis.forEach(function(f){ h += '<div class="finding '+esc(f.severity)+'"><b>'+esc(f.title)+'</b>'+esc(f.evidence)+'<div class="adv">What to do: '+esc(f.advice)+'</div></div>'; });
+  $("diagnosis").innerHTML = h;
+}
+function renderTests(s){
+  if(!s.tests.length) return;
+  var h="";
+  s.tests.slice().reverse().forEach(function(t){
+    h += '<div style="margin-top:8px"><b>'+esc(t.name)+' test</b> <span class="dim">('+fmt(t.end-t.start,0)+' s)</span><table>';
+    t.devices.forEach(function(d){ var bad=/jump|loss|freeze|noisy|spike|MOVED/.test(d.verdict);
+      h += '<tr><td>'+esc(d.name)+'</td><td class="'+(bad?"warn":"ok")+'">'+esc(d.verdict)+'</td></tr>'; });
+    h += '</table></div>';
+  });
+  $("testResults").innerHTML = h;
+}
+function renderSoftware(sw){
+  var h='<table><tbody>';
+  (sw.items||[]).forEach(function(i){
+    var cls = i.level=="bad"?"bad": i.level=="warn"?"warn": i.level=="ok"?"ok":"dim";
+    h += '<tr><td>'+esc(i.name)+'</td><td class="'+cls+'">'+esc(i.status)+'</td><td class="dim" style="white-space:normal">'+esc(i.note||"")+'</td></tr>';
+  });
+  $("software").innerHTML = (sw.items && sw.items.length) ? h+'</tbody></table>' : 'No software information.';
+}
+</script>
+</body>
+</html>
