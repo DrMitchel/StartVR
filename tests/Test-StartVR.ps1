@@ -347,7 +347,7 @@ try {
     Section 'Updater (temp copy of the kit, temp keys, local folder source)'
     $pub = Join-Path $root 'pub\StartVR'
     New-Item -ItemType Directory $pub -Force | Out-Null
-    Get-ChildItem $kitDir -Force | Where-Object { $_.Name -ne 'update-key.xml' } | Copy-Item -Destination $pub -Recurse -Force
+    Get-ChildItem $kitDir -Force | Where-Object { $_.Name -notin 'update-key.xml', '.git' } | Copy-Item -Destination $pub -Recurse -Force
     $keys = Join-Path $root 'keys'; $srcDir = Join-Path $root 'source'
     $publish = Join-Path $pub 'tools\Publish-Update.ps1'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $publish -InitKey -KeyDir $keys -SetSource $srcDir *> $null
