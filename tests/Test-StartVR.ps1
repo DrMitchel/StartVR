@@ -55,7 +55,7 @@ try {
         Check "$($ps.Name) parses without errors" ($e2.Count -eq 0)
     }
     $kit = 'Start-VR.ps1', 'README.txt', 'Debug-VR.ps1', 'debug\TrackingProbe.cs', 'debug\debug-view.html', 'Update-StartVR.ps1',
-           'update-source.txt', 'launcher\Launcher.cs', 'tools\Publish-Update.ps1', 'tools\Setup.cs'
+           'update-source.txt', 'launcher\StartVRApp.cs', 'tools\Publish-Update.ps1', 'tools\Setup.cs'
     $missing = @($kit | Where-Object { -not (Test-Path (Join-Path $kitDir $_)) })
     Check 'All kit files present' ($missing.Count -eq 0)
     $missing | ForEach-Object { Write-Host "        missing: $_" -ForegroundColor Red }
@@ -73,6 +73,7 @@ try {
     $script:Unresolved = 0; $script:LogFile = $null; $script:Utf8NoBom = $Utf8NoBom
     $script:Shell = New-Object -ComObject WScript.Shell
     $InstallDir = Join-Path $root 'install'; $SettingsBackupsToKeep = 10; $CalibrationBackupsToKeep = 3; $CheckOnly = $false
+    $script:FixSet = @('all'); $script:NeedsFix = 0; $script:IssueFile = Join-Path $InstallDir 'live-issues.json'   # repairs below = "Fix all" pressed
     $script:StateFile = Join-Path $InstallDir 'original-settings.json'
     Check 'Loaded driver patterns from the script' ($ViveDriverPattern -and $AlwaysOnDriverPattern -and $OtherHeadsetDriverPattern)
 
@@ -156,6 +157,16 @@ try {
     $CheckOnly = $true; Repair-SteamVRSettings $S *> $null; $CheckOnly = $false
     Check 'check mode writes nothing' ($h -eq (Get-FileHash $cfg).Hash)
 
+    # nothing is fixed unless asked (user's rule): no fix id -> only reported as NEEDS FIX
+    $script:FixSet = @(); $script:NeedsFix = 0
+    $said = Repair-SteamVRSettings $S 6>&1 | Out-String
+    Check 'without a Fix request nothing is changed' ($h -eq (Get-FileHash $cfg).Hash)
+    Check '...and the problem is reported with its fix id' ($said -match '\[NEEDS FIX\].*\(fix: steamvr\)' -and $script:NeedsFix -gt 0)
+    $script:FixSet = @('usb'); $script:NeedsFix = 0
+    Repair-SteamVRSettings $S *> $null
+    Check 'a different fix id does not touch SteamVR settings' ($h -eq (Get-FileHash $cfg).Hash)
+    $script:FixSet = @('all')
+
     if ($realTime) { Check "this PC's real SteamVR settings were not modified" ($realTime -eq (Get-Item $real).LastWriteTime) }
 
     # ------------------------------------------------------------------
@@ -175,6 +186,22 @@ try {
     $vrS = @{ SteamVR = (Join-Path $root 'not-steamvr') }
     Check 'SteamVR process filter ignores processes outside the SteamVR folder' (@(Get-SteamVRProcesses $vrS).Count -eq 0)
     Check 'VIVE Hub is never in the list of things Stop-VR closes' (-not ((Get-Command Stop-VR).Definition -match 'Hub'))
+
+    # ------------------------------------------------------------------
+    Section 'Problems during play are reported, not fixed'
+    $wd = (Get-Command Invoke-Watchdog).Definition
+    Check 'the watchdog never repairs, restores or restarts anything by itself' (-not ($wd -match 'Repair-SteamVRSettings|Restore-Calibration|Start-App |Start-HubAndSteamVR|Stop-VR'))
+    function Show-AppQuietly { }       # test stub: don't start an app
+    New-Item -ItemType Directory $InstallDir -Force | Out-Null
+    Set-LiveIssue 'crash' 'SteamVR crashed' 'Press Fix.' 'restart' -Urgent
+    Set-LiveIssue 'vivehub' 'VIVE Hub closed' 'Press Fix.' 'vivehub'
+    Set-LiveIssue 'vivehub' 'VIVE Hub closed' 'Press Fix.' 'vivehub'
+    $li = @(Get-LiveIssues)
+    Check 'issues are written for the app (same issue only once)' ($li.Count -eq 2 -and @($li | Where-Object { $_.id -eq 'crash' -and $_.urgent -and $_.fix -eq 'restart' }).Count -eq 1)
+    Remove-LiveIssue 'vivehub'
+    Check 'a solved issue disappears' (@(Get-LiveIssues).Count -eq 1)
+    Clear-LiveIssues
+    Check 'issues are cleared when VR closes normally' (@(Get-LiveIssues).Count -eq 0)
 
     # ------------------------------------------------------------------
     Section 'Calibration backup / restore (throwaway registry key)'
@@ -216,21 +243,33 @@ try {
         $inst = Join-Path $root 'StartVR'; $sc = Join-Path $root 'shortcuts'
         New-Item -ItemType Directory $sc -Force | Out-Null
         $l = $script:Shell.CreateShortcut((Join-Path $sc 'Start VR.lnk')); $l.TargetPath = "$env:SystemRoot\notepad.exe"; $l.Save()
+        $l = $script:Shell.CreateShortcut((Join-Path $sc 'Debug VR.lnk')); $l.TargetPath = "$env:SystemRoot\notepad.exe"; $l.Save()      # someone else's
+        $l = $script:Shell.CreateShortcut((Join-Path $sc 'Restart VR.lnk')); $l.TargetPath = (Join-Path $inst 'Restart VR.exe'); $l.Save() # ours from v1.2
         $stray = Join-Path $kitDir 'zz-stray-test-file.bat'
         Set-Content $stray 'echo stray'
         try { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Script -Install -InstallDir $inst -ShortcutDir $sc *> $null }
         finally { Remove-Item $stray -ErrorAction SilentlyContinue }
-        Check 'installer copied the kit'                ((Test-Path (Join-Path $inst 'Start-VR.ps1')) -and (Test-Path (Join-Path $inst 'launcher\Launcher.cs')))
-        Check 'installer built all 6 .exe launchers on this PC' (@($LauncherNames | Where-Object { -not (Test-Path (Join-Path $inst "$_.exe")) }).Count -eq 0)
-        Check 'icons open the .exe launchers (no .bat files)' ($script:Shell.CreateShortcut((Join-Path $sc 'Restart VR.lnk')).TargetPath -eq (Join-Path $inst 'Restart VR.exe'))
+        Check 'installer copied the kit'                ((Test-Path (Join-Path $inst 'Start-VR.ps1')) -and (Test-Path (Join-Path $inst 'launcher\StartVRApp.cs')) -and (Test-Path (Join-Path $inst 'debug\debug-view.html')))
+        Check 'installer built the Start VR app on this PC (the only .exe)' ((Test-Path (Join-Path $inst 'Start VR.exe')) -and @(Get-ChildItem $inst -Filter '*.exe').Count -eq 1)
         $appKey = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { (Get-ItemProperty $_.PSPath).InstallLocation -eq $inst }
-        Check 'test install got its OWN Settings > Apps entry (not the real "StartVR" one)' ($appKey -and $appKey.PSChildName -like 'StartVR-*' -and (Get-ItemProperty $appKey.PSPath).UninstallString -like '*Uninstall Start VR.exe*')
-        $chk = '' | & (Join-Path $inst 'Check VR Setup.exe') -InstallDir (Join-Path $root 'checkmode2') 2>&1 | Out-String
-        Check '"Check VR Setup.exe" runs the check' ($chk -match 'VR setup check \(no changes will be made\)' -and -not (Test-Path (Join-Path $root 'checkmode2')))
+        Check 'test install got its OWN Settings > Apps entry (not the real "StartVR" one)' ($appKey -and $appKey.PSChildName -like 'StartVR-*' -and (Get-ItemProperty $appKey.PSPath).UninstallString -like '*Start VR.exe" /uninstall')
         Check 'installer did NOT copy unrelated files'  (-not (Test-Path (Join-Path $inst 'zz-stray-test-file.bat')))
         Check 'existing foreign shortcut left alone'    ($script:Shell.CreateShortcut((Join-Path $sc 'Start VR.lnk')).TargetPath -like '*notepad.exe')
-        Check 'Restart VR shortcut created'             (Test-Path (Join-Path $sc 'Restart VR.lnk'))
-        Check 'Debug VR shortcut + debug files installed' ((Test-Path (Join-Path $sc 'Debug VR.lnk')) -and (Test-Path (Join-Path $inst 'debug\debug-view.html')))
+        Check 'one icon only: our old Restart VR icon removed, someone else''s Debug VR icon kept' (-not (Test-Path (Join-Path $sc 'Restart VR.lnk')) -and
+            $script:Shell.CreateShortcut((Join-Path $sc 'Debug VR.lnk')).TargetPath -like '*notepad.exe')
+
+        # the app itself: visits every page (demo tracking, troubleshooter, reflections check, a reported crash)
+        $shots = Join-Path $root 'app-autotest'
+        $ap = Start-Process (Join-Path $inst 'Start VR.exe') -ArgumentList "/autotest `"$shots`"" -PassThru
+        if (-not $ap.WaitForExit(180000)) { try { $ap.Kill() } catch { } }
+        $res = @{}; if (Test-Path (Join-Path $shots 'results.txt')) { Get-Content (Join-Path $shots 'results.txt') | ForEach-Object { $k, $v = $_ -split '=', 2; $res[$k] = $v } }
+        Check 'app opens and shows the home page' ($res['finished'] -eq 'yes' -and $res['home_status'] -and -not $res['error'])
+        Check 'app troubleshooter runs the checks' ($res['trouble'] -eq 'done')
+        Check 'app shows the live tracking view inside the window (demo devices)' ([int]$res['devices'] -ge 6)
+        Check 'app reflections check gives a plain answer' ([string]$res['wizard'] -match 'still|moved|shifted')
+        Check 'app Finish saves a tracking report + summary' ($res['report'] -and (Test-Path $res['report']))
+        Check 'app shows a problem from the watchdog as a card with a Fix button' ([int]$res['issue_cards'] -ge 1 -and $res['issue_title'] -eq 'SteamVR crashed')
+        Check 'app screenshots saved' (@(Get-ChildItem $shots -Filter '*.png' -ErrorAction SilentlyContinue).Count -ge 6)
 
         # Only a fake OpenXR record that can never match the real value (no USB record:
         # uninstall would really change the power plan if the current value were 0/0).
@@ -244,7 +283,7 @@ try {
         Check 'uninstall removed the .exe launchers'     (@(Get-ChildItem $inst -Filter '*.exe' -ErrorAction SilentlyContinue).Count -eq 0)
         Check 'uninstall removed its Settings > Apps entry' (-not (Test-Path $appKey.PSPath))
         Check 'uninstall kept user data (backups)'       (Test-Path (Join-Path $inst 'calibration-backups\keepme.txt'))
-        Check 'uninstall removed only OUR shortcut'      ((Test-Path (Join-Path $sc 'Start VR.lnk')) -and -not (Test-Path (Join-Path $sc 'Restart VR.lnk')))
+        Check 'uninstall removed only OUR shortcuts'     ((Test-Path (Join-Path $sc 'Start VR.lnk')) -and (Test-Path (Join-Path $sc 'Debug VR.lnk')))
         Check 'uninstall left an OpenXR runtime it did not set alone' ($xrBefore -eq (Get-ItemProperty 'HKLM:\SOFTWARE\Khronos\OpenXR\1' -ErrorAction SilentlyContinue).ActiveRuntime)
     }
 
@@ -386,9 +425,10 @@ try {
         [IO.Compression.ZipFile]::ExtractToDirectory((Get-ChildItem $out1 -Filter 'StartVR-v*.zip').FullName, $x1)
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $x1 'StartVR\Start-VR.ps1') -Install -InstallDir $inst2 -ShortcutDir $sc2 *> $null
         $v0 = Get-InstVersion
-        Check 'installed from the published zip (incl. Debug VR shortcut and update key)' ($v0 -and (Test-Path (Join-Path $sc2 'Debug VR.lnk')) -and (Test-Path (Join-Path $inst2 'update-key.xml')) -and (Test-Path (Join-Path $inst2 'debug\TrackingProbe.cs')))
+        Check 'installed from the published zip (icon, app, update key)' ($v0 -and (Test-Path (Join-Path $sc2 'Start VR.lnk')) -and (Test-Path (Join-Path $inst2 'Start VR.exe')) -and (Test-Path (Join-Path $inst2 'update-key.xml')) -and (Test-Path (Join-Path $inst2 'debug\TrackingProbe.cs')))
         Set-Content (Join-Path $inst2 'StartVR.local.ps1') '# my local settings'
         Set-Content (Join-Path $inst2 'Start VR.bat') '@echo old v1.1 launcher'
+        Copy-Item "$env:SystemRoot\System32\PING.EXE" (Join-Path $inst2 'Debug VR.exe')      # a v1.2 launcher
         Set-Content (Join-Path $inst2 'someone-elses.bat') '@echo not ours'
 
         $r = Invoke-Update @()
@@ -402,7 +442,7 @@ try {
         Check 'signed update installs (exit 10)' ($r.Code -eq 10 -and (Get-InstVersion) -eq '9.0.1')
         Check 'update kept StartVR.local.ps1' (([IO.File]::ReadAllText((Join-Path $inst2 'StartVR.local.ps1'))).Trim() -eq '# my local settings')
         Check 'update removed our old .bat launcher but nothing else' (-not (Test-Path (Join-Path $inst2 'Start VR.bat')) -and (Test-Path (Join-Path $inst2 'someone-elses.bat')))
-        Check 'update rebuilt the .exe launchers' (Test-Path (Join-Path $inst2 'Start VR.exe'))
+        Check 'update rebuilt the app and removed old launchers' ((Test-Path (Join-Path $inst2 'Start VR.exe')) -and -not (Test-Path (Join-Path $inst2 'Debug VR.exe')))
         Check 'update backed up the previous version' (@(Get-ChildItem (Join-Path $inst2 'update-backups') -Directory).Count -eq 1)
         Check 'update staging cleaned up' (-not (Test-Path (Join-Path $inst2 'update-staging')))
         $r = Invoke-Update @()
@@ -449,17 +489,19 @@ try {
         $r = Invoke-Update @('-Rollback')
         Check 'manual rollback restores the version before the update' ($r.Code -eq 0 -and (Get-InstVersion) -eq $v0)
 
-        # StartVR-Setup.exe (built by the publisher with the release zip inside)
-        $setup = Join-Path $out1 'StartVR-Setup.exe'
-        Check 'publisher builds StartVR-Setup.exe' (Test-Path $setup)
+        # StartVR.exe (built by the publisher with the release zip inside): the one file a PC gets
+        $setup = Join-Path $out1 'StartVR.exe'
+        Check 'publisher builds StartVR.exe' (Test-Path $setup)
         if (Test-Path $setup) {
             $inst3 = Join-Path $root 'inst3'; $sc3 = Join-Path $root 'sc3'; New-Item -ItemType Directory $sc3 -Force | Out-Null
-            $sp = Start-Process $setup -ArgumentList "/quiet /installdir `"$inst3`" /shortcutdir `"$sc3`"" -Wait -PassThru
-            Check 'StartVR-Setup.exe installs everything (scripts, launchers, icons, setup log)' ($sp.ExitCode -eq 0 -and (Test-Path (Join-Path $inst3 'Start-VR.ps1')) -and
+            $sp = Start-Process $setup -ArgumentList "/quiet /nolaunch /installdir `"$inst3`" /shortcutdir `"$sc3`"" -Wait -PassThru
+            Check 'StartVR.exe installs everything (scripts, app, icon, setup log)' ($sp.ExitCode -eq 0 -and (Test-Path (Join-Path $inst3 'Start-VR.ps1')) -and
                 (Test-Path (Join-Path $inst3 'Start VR.exe')) -and (Test-Path (Join-Path $sc3 'Start VR.lnk')) -and @(Get-ChildItem (Join-Path $inst3 'logs') -Filter 'setup-*.log').Count -eq 1)
-            '' | & (Join-Path $inst3 'Uninstall Start VR.exe') -InstallDir $inst3 -ShortcutDir $sc3 *> $null
+            $sp = Start-Process $setup -ArgumentList "/quiet /nolaunch /installdir `"$inst3`" /shortcutdir `"$sc3`"" -Wait -PassThru
+            Check 'running StartVR.exe again just opens the app (no reinstall)' ($sp.ExitCode -eq 0 -and @(Get-ChildItem (Join-Path $inst3 'logs') -Filter 'setup-*.log').Count -eq 1)
+            $up = Start-Process (Join-Path $inst3 'Start VR.exe') -ArgumentList "/uninstall /quiet /shortcutdir `"$sc3`"" -Wait -PassThru
             Start-Sleep -Seconds 4
-            Check 'Uninstall Start VR.exe removes everything incl. itself' (-not (Test-Path (Join-Path $inst3 'Start-VR.ps1')) -and @(Get-ChildItem $inst3 -Filter '*.exe').Count -eq 0 -and @(Get-ChildItem $sc3).Count -eq 0)
+            Check 'uninstall from Settings > Apps removes everything incl. the app' ($up.ExitCode -eq 0 -and -not (Test-Path (Join-Path $inst3 'Start-VR.ps1')) -and @(Get-ChildItem $inst3 -Filter '*.exe').Count -eq 0 -and @(Get-ChildItem $sc3).Count -eq 0)
         }
 
         # a PC with a different trusted key refuses releases signed by another key

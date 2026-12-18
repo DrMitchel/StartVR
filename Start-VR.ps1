@@ -1,10 +1,24 @@
 <#
     Start-VR.ps1
-    One-click, self-healing launcher for:
+    One-click launcher + problem finder for:
       VIVE Focus Vision (DisplayPort) + Index controllers + base stations
       + OpenVR Space Calibrator + face tracking, on SteamVR.
 
     Works on any PC with that setup: everything is auto-detected.
+    The "Start VR" app (launcher\StartVRApp.cs) is the normal way to use it.
+
+    NOTHING IS FIXED WITHOUT BEING ASKED (user's choice). Problems are printed
+    as "[NEEDS FIX] <text>  (fix: <id>)" and only fixed when that id is passed
+    with -Fix (the app's "Fix" / "Fix all" buttons do that). Fix ids:
+      steamvr      SteamVR settings (safe mode, blocked/disabled drivers, multi-driver)
+      calibration  put back the last Space Calibrator calibration backup
+      openxr       make SteamVR the OpenXR runtime (admin prompt)
+      usb          turn off USB selective suspend
+      apps         start Space Calibrator / companion apps that are not running
+      vivehub      start VIVE Hub
+      all          everything above
+    While VR runs, the hidden watchdog REPORTS problems (SteamVR crash, VIVE Hub
+    or an app closed) to the app via live-issues.json; it does not fix them.
 
     SAFETY RULES this script follows
       - Never deletes user data. The only files it ever removes are its own
@@ -19,7 +33,7 @@
         and doesn't override a choice that looks deliberate.
       - Everything system-level it changes (OpenXR runtime, USB power
         setting) is recorded and reverted by -Uninstall.
-      - Automatic restarts are capped (3 per 15 min) so nothing can loop.
+      - Never fixes anything on its own: only the fix ids passed with -Fix.
 
     WHAT IT CHANGES
       Steam\config\steamvr.vrsettings:
@@ -32,9 +46,12 @@
       HKLM\SOFTWARE\Khronos\OpenXR\1 ActiveRuntime -> SteamVR  (admin prompt)
       USB selective suspend (current power plan) -> off
       HKCU\Software\OpenVR-SpaceCalibrator  -> restored from backup, only if lost
+    (each only when its fix id is requested)
 
     Usage:
-      Start-VR.ps1              repair + launch + watchdog
+      Start-VR.ps1              launch + watchdog (reports what needs fixing)
+      Start-VR.ps1 -Fix all     fix everything found, then launch
+      Start-VR.ps1 -FixOnly -Fix steamvr,usb    fix just these, don't launch
       Start-VR.ps1 -Restart     restart SteamVR + apps from a clean state
       Start-VR.ps1 -CheckOnly   report only, change nothing
       Start-VR.ps1 -Install     install on this PC (shortcuts), then check
@@ -49,12 +66,14 @@ param(
     [switch]$Watch,                 # internal: the background watchdog
     [switch]$LoadOnly,              # internal: dot-source to load functions only (Debug-VR, Update)
     [switch]$NoUpdate,              # internal: skip the automatic update check
+    [string[]]$Fix = @(),           # fix ids to apply (see above); "a,b" also works
+    [switch]$FixOnly,               # apply -Fix and exit without starting VR
     [int]$HubWaitSeconds = 15,
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'StartVR'),  # advanced
     [string[]]$ShortcutDir = @()    # advanced: default is Desktop + Start Menu
 )
 
-$StartVRVersion = '1.2.0'          # bump on every change; see CHANGELOG.md
+$StartVRVersion = '1.3.0'          # bump on every change; see CHANGELOG.md
 
 # ------------------------------------------------------------------
 # Settings. The defaults work on any PC. For a PC that needs something
@@ -76,9 +95,7 @@ $CompanionAppPaths = @()                          # exact paths (optional)
 
 $SteamVRStartTimeoutSeconds = 90
 $CompanionStartDelaySeconds = 10                  # after SteamVR is up
-$WatchdogEnabled = $true
-$MaxAutoRestarts = 3                              # per 15 minutes, then give up
-$MaxCompanionRestarts = 2                         # per app per session
+$WatchdogEnabled = $true                          # watches for problems during play and reports them
 $CalibrationBackupsToKeep = 20
 $SettingsBackupsToKeep = 10
 $FixUsbSelectiveSuspend = $true
@@ -91,6 +108,9 @@ if (Test-Path $localSettings) { . $localSettings }
 
 $ErrorActionPreference = 'Stop'
 $script:Unresolved = 0
+$script:NeedsFix   = 0
+$script:FixSet     = @($Fix | ForEach-Object { "$_" -split '[,; ]+' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
+$script:IssueFile  = Join-Path $InstallDir 'live-issues.json'
 $script:Shell      = New-Object -ComObject WScript.Shell
 $script:StartMenus = @("$env:ProgramData\Microsoft\Windows\Start Menu\Programs",
                        "$env:APPDATA\Microsoft\Windows\Start Menu\Programs")
@@ -101,12 +121,13 @@ $script:CalKeyReg  = 'HKCU\Software\OpenVR-SpaceCalibrator'
 $script:CalDir     = Join-Path $InstallDir 'calibration-backups'
 $script:StateFile  = Join-Path $InstallDir 'original-settings.json'
 $script:KitFiles   = 'Start-VR.ps1', 'README.txt', 'Debug-VR.ps1', 'debug\TrackingProbe.cs', 'debug\debug-view.html',
-                     'Update-StartVR.ps1', 'update-source.txt', 'update-key.xml', 'launcher\Launcher.cs'
-# .exe files built on each PC from launcher\Launcher.cs (the file name decides what each one does)
-$script:LauncherNames = 'Start VR', 'Restart VR', 'Check VR Setup', 'Debug VR', 'Update Start VR', 'Uninstall Start VR'
-# .bat files of v1.0/1.1 - removed from the install folder on install/update
+                     'Update-StartVR.ps1', 'update-source.txt', 'update-key.xml', 'launcher\StartVRApp.cs'
+# The one .exe: the Start VR app, compiled on each PC from launcher\StartVRApp.cs + debug\TrackingProbe.cs
+$script:LauncherNames = 'Start VR'
+# Files of older versions (v1.0/1.1 .bat files, v1.2 launchers) - removed on install/update
 $script:OldKitFiles = 'Start VR.bat', 'Restart VR.bat', 'Check VR Setup.bat', 'Install Start VR.bat', 'Uninstall Start VR.bat',
-                      'Debug VR.bat', 'Update Start VR.bat'
+                      'Debug VR.bat', 'Update Start VR.bat', 'launcher\Launcher.cs',
+                      'Restart VR.exe', 'Check VR Setup.exe', 'Debug VR.exe', 'Update Start VR.exe', 'Uninstall Start VR.exe'
 $script:LogFile    = $null
 $script:Utf8NoBom  = New-Object Text.UTF8Encoding $false
 
@@ -119,7 +140,45 @@ function Ok($m)   { Write-Host "  [OK]    $m" -ForegroundColor Green;  Write-Log
 function Fixed($m){ Write-Host "  [FIXED] $m" -ForegroundColor Yellow; Write-Log 'FIXED' $m }
 function Bad($m)  { $script:Unresolved++; Write-Host "  [!!]    $m" -ForegroundColor Red; Write-Log 'PROBLEM' $m }
 function Info($m) { Write-Host "  [i]     $m" -ForegroundColor DarkGray; Write-Log 'INFO' $m }
-function Would($m){ Write-Host "  [WOULD FIX] $m" -ForegroundColor Yellow }
+function Need([string]$id, $m) { $script:NeedsFix++; Write-Host "  [NEEDS FIX] $m  (fix: $id)" -ForegroundColor Yellow; Write-Log 'NEEDS-FIX' "$m (fix: $id)" }
+function Test-Fix([string]$id) { return (-not $CheckOnly) -and ($script:FixSet -contains 'all' -or $script:FixSet -contains $id) }
+
+# ---- live issues: what the watchdog found during play, shown by the Start VR app ----
+function Get-LiveIssues {
+    if (-not (Test-Path $script:IssueFile)) { return @() }
+    # PS 5.1: ConvertFrom-Json emits a JSON array as ONE object - unroll it
+    try { $j = [IO.File]::ReadAllText($script:IssueFile, [Text.Encoding]::UTF8) | ConvertFrom-Json; return @($j | ForEach-Object { $_ } | Where-Object { $_ -and $_.id }) } catch { return @() }
+}
+function Save-LiveIssues($list) {
+    try {
+        New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+        $tmp = "$($script:IssueFile).tmp"
+        $json = if (@($list).Count) { ConvertTo-Json -InputObject @($list) -Depth 4 } else { '[]' }
+        [IO.File]::WriteAllText($tmp, $json, $script:Utf8NoBom)
+        Move-Item $tmp $script:IssueFile -Force
+    } catch { Write-Log 'WARN' "Could not write live issues: $($_.Exception.Message)" }
+}
+function Set-LiveIssue([string]$id, [string]$title, [string]$text, [string]$fix, [switch]$Urgent) {
+    $list = @(Get-LiveIssues | Where-Object { $_.id -ne $id })
+    $isNew = @(Get-LiveIssues | Where-Object { $_.id -eq $id }).Count -eq 0
+    $list += [pscustomobject]@{ id = $id; title = $title; text = $text; fix = $fix; urgent = [bool]$Urgent; time = (Get-Date).ToString('HH:mm') }
+    Save-LiveIssues $list
+    if ($isNew) { Write-Log 'PROBLEM' "$title - $text"; Show-AppQuietly }
+}
+function Remove-LiveIssue([string]$id) {
+    $all = @(Get-LiveIssues)
+    $list = @($all | Where-Object { $_.id -ne $id })
+    if ($list.Count -ne $all.Count) { Save-LiveIssues $list; Write-Log 'INFO' "Issue '$id' is gone." }
+}
+function Clear-LiveIssues { if (Test-Path $script:IssueFile) { Save-LiveIssues @() } }
+# Starts the app minimized (no focus stealing) if it is not open; an open app notices the file by itself.
+function Show-AppQuietly {
+    $exe = Join-Path $InstallDir 'Start VR.exe'
+    if (-not (Test-Path $exe)) { return }
+    $open = @(Get-Process -Name 'Start VR' -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -ieq $exe } catch { $false } })
+    if ($open.Count) { return }
+    try { Start-Process $exe -ArgumentList '/notify' -WindowStyle Minimized } catch { }
+}
 
 function Start-Logging([string]$prefix) {
     $logDir = Join-Path $InstallDir 'logs'
@@ -376,8 +435,8 @@ function Repair-SteamVRSettings($S) {
     if ($driverProps.Count) { Info ("SteamVR driver entries: " + (($driverProps | ForEach-Object Name) -join ', ')) }
 
     if ($changes.Count -eq 0) { Ok 'SteamVR settings: multi-driver on, no Safe Mode, no blocked drivers'; return }
-    if ($CheckOnly) { $changes | ForEach-Object { Would $_ }; return }
-    if (Get-VRServer) { Info 'SteamVR is running, so its settings were not changed (it would overwrite them). Close SteamVR and run Start VR again.'; return }
+    if (-not (Test-Fix 'steamvr')) { $changes | ForEach-Object { Need 'steamvr' $_ }; return }
+    if (Get-VRServer) { Bad 'SteamVR is running, so its settings could not be repaired (it would overwrite them). Close SteamVR, then press Fix again.'; return }
 
     # --- safe write: keep original forever + rolling backups, write temp, verify, swap ---
     $original = "$settingsFile.startvr-original"
@@ -440,7 +499,7 @@ function Repair-OpenXR($S) {
     $current = Get-OpenXRRuntime
     if ((ConvertTo-NormPath $current) -eq (ConvertTo-NormPath $wanted)) { Ok 'OpenXR runtime: SteamVR'; return }
     $desc = if ($current) { $current } else { '(none)' }
-    if ($CheckOnly) { Would "OpenXR runtime is $desc -> set to SteamVR"; return }
+    if (-not (Test-Fix 'openxr')) { Need 'openxr' "OpenXR runtime is $desc, not SteamVR"; return }
     Set-State 'OriginalOpenXRRuntime' ([string]$current) -Once
     if (Set-OpenXRRuntime $wanted) {
         Set-State 'StartVRSetOpenXRRuntime' $wanted
@@ -466,7 +525,7 @@ function Repair-UsbSuspend {
     $cur = Get-UsbSuspend
     if (-not $cur) { Info 'USB selective suspend setting not exposed on this PC (skipped)'; return }
     if ($cur.AC -eq 0 -and $cur.DC -eq 0) { Ok 'USB selective suspend: off'; return }
-    if ($CheckOnly) { Would 'Turn off USB selective suspend (it can drop the headset USB link / controller dongles)'; return }
+    if (-not (Test-Fix 'usb')) { Need 'usb' 'USB selective suspend is on (it can drop the headset USB link / controller dongles)'; return }
     Set-State 'OriginalUsbSuspendAC' $cur.AC -Once
     Set-State 'OriginalUsbSuspendDC' $cur.DC -Once
     if (Set-UsbSuspend 0 0) { Fixed 'USB selective suspend turned off' }
@@ -535,7 +594,7 @@ function Protect-Calibration($S) {
             Info 'Tip: turn on "auto-start continuous calibration" in Space Calibrator so drift is corrected automatically.'
         }
     } elseif ($backups.Count) {
-        if ($CheckOnly) { Would "Space Calibrator calibration is $state -> restore backup $($backups[0].Name)"; return }
+        if (-not (Test-Fix 'calibration')) { Need 'calibration' "Space Calibrator calibration is $state (a backup from $($backups[0].LastWriteTime.ToString('yyyy-MM-dd HH:mm')) can be put back)"; return }
         if ($S.SpaceCal) { Stop-App $S.SpaceCal }   # so it can't overwrite the restore
         $r = Restore-Calibration
         if ($r) { Fixed "Space Calibrator calibration was $state - restored $($r.Name)" }
@@ -597,6 +656,10 @@ function Stop-Watchdog {
 }
 
 # ---------------- watchdog ----------------
+# Watches the VR session and REPORTS problems (live-issues.json -> Start VR app).
+# It never fixes anything itself: the app shows the problem with a Fix button.
+# The only things it does on its own are the normal start of the companion apps
+# once SteamVR is ready, and backing up the calibration.
 function Invoke-Watchdog {
     $created = $false
     $script:Mutex = New-Object System.Threading.Mutex($true, 'Local\StartVR-Watchdog', [ref]$created)
@@ -606,14 +669,14 @@ function Invoke-Watchdog {
 
     $S = Resolve-Setup
     if (-not $S) { Write-Log 'PROBLEM' 'Setup not found; watchdog stopping.'; return }
-
-    $restarts = New-Object System.Collections.ArrayList
-    $appRestarts = @{}
-    $hubRestarts = 0
     $lastBackup = Get-Date
 
     $vr = Wait-VRServer $SteamVRStartTimeoutSeconds
-    if (-not $vr) { Write-Log 'PROBLEM' 'SteamVR never started; watchdog stopping.'; return }
+    if (-not $vr) {
+        Set-LiveIssue 'steamvr-start' 'SteamVR did not start' 'Check the headset is switched on and its cable is plugged into the graphics card, then press Fix to try again.' 'restart'
+        return
+    }
+    Remove-LiveIssue 'steamvr-start'
 
     while ($true) {
         try { $null = $vr.Handle } catch { }       # keep a handle so the exit code can be read
@@ -627,29 +690,21 @@ function Invoke-Watchdog {
             $age = ((Get-Date) - $vrStartedAt).TotalSeconds
 
             if (-not $companionsStarted -and $age -ge $CompanionStartDelaySeconds) {
-                Start-Companions $S
+                Start-Companions $S             # normal start, part of "Start VR"
                 $companionsStarted = $true
             }
 
-            # VIVE Hub gone: start it again, but never touch the running SteamVR / game.
-            if ($S.Hub -and -not (Test-AppRunning $S.Hub)) {
-                if ($hubRestarts -lt 2) {
-                    $hubRestarts++
-                    Write-Log 'WARN' 'VIVE Hub stopped while SteamVR was running - starting it again.'
-                    Start-App $S.Hub
-                    Start-Sleep -Seconds $HubWaitSeconds
-                }
+            if ($S.Hub) {
+                if (Test-AppRunning $S.Hub) { Remove-LiveIssue 'vivehub' }
+                else { Set-LiveIssue 'vivehub' 'VIVE Hub closed' 'The headset needs VIVE Hub to track. Press Fix to start it again - your game keeps running.' 'vivehub' }
             }
 
             if ($companionsStarted -and $age -ge ($CompanionStartDelaySeconds + 20)) {
                 foreach ($app in $S.Companions) {
-                    if (Test-AppRunning $app) { continue }
-                    $key = $app.Target
-                    if (-not $appRestarts.ContainsKey($key)) { $appRestarts[$key] = 0 }
-                    if ($appRestarts[$key] -ge $MaxCompanionRestarts) { continue }
-                    $appRestarts[$key]++
-                    Write-Log 'WARN' "$($app.Name) is not running - starting it again ($($appRestarts[$key])/$MaxCompanionRestarts)"
-                    Start-App $app
+                    $id = 'app-' + ($app.Name -replace '[^A-Za-z0-9]', '')
+                    if (Test-AppRunning $app) { Remove-LiveIssue $id; continue }
+                    $why = if ($S.SpaceCal -and $app.Target -eq $S.SpaceCal.Target) { 'Your hands and trackers can drift away from the headset until it runs again.' } else { 'It stopped while VR was running.' }
+                    Set-LiveIssue $id "$($app.Name) closed" "$why Press Fix to start it again." 'apps'
                 }
             }
 
@@ -680,31 +735,18 @@ function Invoke-Watchdog {
         $crashed = (($null -ne $code) -and ($code -lt 0)) -or $dumps.Count -gt 0 -or $monitorLeft
         Write-Log 'INFO' ("SteamVR exited. exit code={0} crash dumps={1} vrmonitor left open={2}" -f $code, $dumps.Count, $monitorLeft)
 
+        [void](Backup-Calibration)
         if (-not $crashed) {
-            [void](Backup-Calibration)
+            Clear-LiveIssues
             Write-Log 'INFO' 'SteamVR was closed normally. Watchdog stopping.'
             return
         }
-
-        $cut = (Get-Date).AddMinutes(-15)
-        foreach ($t in @($restarts)) { if ($t -lt $cut) { [void]$restarts.Remove($t) } }
-        if ($restarts.Count -ge $MaxAutoRestarts) {
-            Write-Log 'PROBLEM' "Gave up: $MaxAutoRestarts automatic restarts in 15 minutes."
-            try { [void]$script:Shell.Popup("SteamVR keeps crashing ($MaxAutoRestarts times in 15 minutes), so automatic recovery has stopped.`n`nCheck the cables, then use 'Restart VR'.`nLog: $script:LogFile", 0, 'Start VR', 48) } catch { }
-            return
-        }
-        [void]$restarts.Add((Get-Date))
-
-        Write-Log 'WARN' 'RECOVERY: SteamVR crashed - repairing and restarting'
-        Stop-VR $S
-        Repair-SteamVRSettings $S
-        if ((Get-CalibrationState) -ne 'ok') { $r = Restore-Calibration; if ($r) { Write-Log 'FIXED' "Restored calibration $($r.Name)" } }
-        Start-HubAndSteamVR $S
-        $vr = Wait-VRServer $SteamVRStartTimeoutSeconds
-        if (-not $vr) { Write-Log 'PROBLEM' 'SteamVR did not come back; watchdog stopping.'; return }
+        Clear-LiveIssues
+        Set-LiveIssue 'crash' 'SteamVR crashed' 'Press Fix: it closes what is left of SteamVR, repairs its settings, puts your calibration back if it was lost, and starts VR again.' 'restart' -Urgent
+        Write-Log 'INFO' 'Crash reported to the Start VR app; watchdog stopping (Fix starts a new one).'
+        return
     }
 }
-
 # ---------------- install / uninstall ----------------
 function Get-ShortcutFolders {
     if ($ShortcutDir -and $ShortcutDir.Count) { return $ShortcutDir }
@@ -726,19 +768,27 @@ function Get-UninstallKey {
     return "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$name"
 }
 
-# Compiles launcher\Launcher.cs ON THIS PC into the .exe files behind the
-# icons (no downloaded .exe, so no Windows warning). Returns $true if all built.
-function Build-Launchers {
-    $src = Join-Path $InstallDir 'launcher\Launcher.cs'
-    if (-not (Test-Path $src)) { return $false }
+# Compiles the Start VR app ON THIS PC (launcher\StartVRApp.cs + debug\TrackingProbe.cs)
+# into "Start VR.exe" (no downloaded .exe, so no Windows warning; updates rebuild it).
+# Returns $true if built. $iconExe = an exe whose icon the app gets (SteamVR's).
+function Build-Launchers([string]$iconExe = '') {
+    $src = Join-Path $InstallDir 'launcher\StartVRApp.cs'
+    $probe = Join-Path $InstallDir 'debug\TrackingProbe.cs'
+    if (-not (Test-Path $src) -or -not (Test-Path $probe)) { return $false }
     $tmp = Join-Path $InstallDir 'launcher\launcher.tmp.exe'
+    $ico = Join-Path $InstallDir 'launcher\app.ico'
     try {
+        Add-Type -AssemblyName System.Drawing
+        if ($iconExe -and (Test-Path $iconExe)) {
+            try { $i = [Drawing.Icon]::ExtractAssociatedIcon($iconExe); $fs = [IO.File]::Create($ico); $i.Save($fs); $fs.Close() } catch { }
+        }
         $cp = New-Object CodeDom.Compiler.CompilerParameters
         $cp.GenerateExecutable = $true
         $cp.OutputAssembly = $tmp
-        $cp.CompilerOptions = '/target:exe /optimize+'
-        [void]$cp.ReferencedAssemblies.Add('System.dll')
-        $r = (New-Object Microsoft.CSharp.CSharpCodeProvider).CompileAssemblyFromSource($cp, [IO.File]::ReadAllText($src))
+        $cp.CompilerOptions = '/target:winexe /optimize+'
+        if (Test-Path $ico) { $cp.CompilerOptions += " /win32icon:`"$ico`"" }
+        foreach ($ref in 'System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll') { [void]$cp.ReferencedAssemblies.Add($ref) }
+        $r = (New-Object Microsoft.CSharp.CSharpCodeProvider).CompileAssemblyFromSource($cp, [string[]]@([IO.File]::ReadAllText($src), [IO.File]::ReadAllText($probe)))
         if ($r.Errors.HasErrors -or -not (Test-Path $tmp)) { Write-Log 'WARN' ('Launcher build failed: ' + (($r.Errors | ForEach-Object { $_.ErrorText }) -join '; ')); return $false }
         $ok = $true
         foreach ($n in $script:LauncherNames) {
@@ -768,21 +818,23 @@ function Install-StartVR($S) {
         }
     }
     foreach ($f in $script:KitFiles) { $p = Join-Path $InstallDir $f; if (Test-Path $p) { Unblock-File $p -ErrorAction SilentlyContinue } }
-    foreach ($f in $script:OldKitFiles) { $p = Join-Path $InstallDir $f; if (Test-Path $p) { Remove-Item $p -ErrorAction SilentlyContinue } }   # our old .bat files (v1.0/1.1)
-
-    $exes = Build-Launchers
-    if (-not $exes) { Info 'Could not build the .exe launchers on this PC - the icons start PowerShell directly instead.' }
+    foreach ($f in $script:OldKitFiles) { $p = Join-Path $InstallDir $f; if (Test-Path $p) { Remove-Item $p -ErrorAction SilentlyContinue } }   # files of older versions
 
     $icon = $null
     foreach ($cand in (Join-Path $S.SteamVR 'bin\win64\vrmonitor.exe'), (Join-Path $S.SteamVR 'bin\win32\vrmonitor.exe')) {
         if (Test-Path $cand) { $icon = $cand; break }
     }
+    $exes = Build-Launchers $icon
+    if (-not $exes) { Info 'Could not build the Start VR app on this PC - the icon starts the script directly instead.' }
+
     $made = @()
     foreach ($folder in Get-ShortcutFolders) {
         if (-not $folder -or -not (Test-Path $folder)) { continue }
-        foreach ($sc in @(@{ N = 'Start VR';   A = '';           P = 'Start-VR.ps1'; D = 'Repair and start VIVE Hub + SteamVR + Space Calibrator' },
-                          @{ N = 'Restart VR'; A = ' -Restart';  P = 'Start-VR.ps1'; D = 'Restart SteamVR and VR apps from a clean state' },
-                          @{ N = 'Debug VR';   A = '';           P = 'Debug-VR.ps1'; D = 'Simple live tracking check (read-only)' })) {
+        foreach ($old in 'Restart VR.lnk', 'Debug VR.lnk') {     # v1.0-1.2 had three icons; the app replaces them
+            $p = Join-Path $folder $old
+            if ((Test-Path $p) -and (Test-OurShortcut $p)) { Remove-Item $p -ErrorAction SilentlyContinue }
+        }
+        foreach ($sc in @(@{ N = 'Start VR'; A = ' -Fix none'; P = 'Start-VR.ps1'; D = 'Start the VR setup, and find and fix problems' })) {
             $path = Join-Path $folder "$($sc.N).lnk"
             if ((Test-Path $path) -and -not (Test-OurShortcut $path)) {
                 Info "A different '$($sc.N)' shortcut already exists in $folder - left it alone."
@@ -804,13 +856,13 @@ function Install-StartVR($S) {
     }
 
     # Settings > Apps: "Start VR" with an Uninstall button
-    $uninst = Join-Path $InstallDir 'Uninstall Start VR.exe'
+    $uninst = Join-Path $InstallDir 'Start VR.exe'
     if ($exes -and (Test-Path $uninst)) {
         try {
             $key = Get-UninstallKey
             if (-not (Test-Path $key)) { New-Item -Path $key | Out-Null }
             $vals = @{ DisplayName = 'Start VR'; DisplayVersion = $StartVRVersion; Publisher = 'Start VR'; InstallLocation = $InstallDir;
-                       UninstallString = "`"$uninst`""; Comments = 'One-click SteamVR launcher for VIVE Focus Vision + Index controllers' }
+                       UninstallString = "`"$uninst`" /uninstall"; Comments = 'One-click SteamVR launcher for VIVE Focus Vision + Index controllers' }
             if ($icon) { $vals.DisplayIcon = "$icon,0" }
             foreach ($k in $vals.Keys) { Set-ItemProperty -Path $key -Name $k -Value $vals[$k] }
             Set-ItemProperty -Path $key -Name NoModify -Value 1 -Type DWord
@@ -860,9 +912,10 @@ function Uninstall-StartVR {
 
     foreach ($f in @($script:KitFiles) + @($script:OldKitFiles) + @($script:LauncherNames | ForEach-Object { "$_.exe" })) {
         $p = Join-Path $InstallDir $f
-        if (Test-Path $p) { Remove-Item $p -ErrorAction SilentlyContinue }   # the running "Uninstall Start VR.exe" deletes itself afterwards
+        if (Test-Path $p) { Remove-Item $p -ErrorAction SilentlyContinue }   # the running "Start VR.exe /uninstall" deletes itself afterwards
     }
     Get-ChildItem $InstallDir -Filter '*.exe.old-*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    foreach ($p in (Join-Path $InstallDir 'launcher\app.ico'), $script:IssueFile) { if (Test-Path $p) { Remove-Item $p -ErrorAction SilentlyContinue } }
     foreach ($d in 'debug', 'launcher') {
         $dir = Join-Path $InstallDir $d
         if ((Test-Path $dir) -and -not (Get-ChildItem $dir -Force)) { Remove-Item $dir -ErrorAction SilentlyContinue }   # only if empty
@@ -890,6 +943,7 @@ if (-not $CheckOnly -and -not $Install) { Start-Logging 'start-vr' }
 Write-Host "Start VR v$StartVRVersion" -ForegroundColor DarkGray
 if     ($Install)   { Write-Host 'Installing Start VR on this PC' -ForegroundColor Cyan }
 elseif ($CheckOnly) { Write-Host 'VR setup check (no changes will be made)' -ForegroundColor Cyan }
+elseif ($FixOnly)   { Write-Host 'Fixing: ' ($script:FixSet -join ', ') -ForegroundColor Cyan }
 elseif ($Restart)   { Write-Host 'Restarting VR from a clean state...' -ForegroundColor Cyan }
 else                { Write-Host 'Starting VR...' -ForegroundColor Cyan }
 Write-Host ''
@@ -898,13 +952,14 @@ Write-Log 'INFO' ("===== {0} v{1} =====" -f $(if ($Restart) { 'Restart VR' } els
 # ---- automatic signed update (installed copy only, SteamVR closed, default mode only) ----
 $fromInstall = $false
 try { $fromInstall = (Resolve-Path $PSScriptRoot).Path.TrimEnd('\') -ieq (Resolve-Path $InstallDir -ErrorAction Stop).Path.TrimEnd('\') } catch { }
-if ($AutoUpdate -and $fromInstall -and -not $NoUpdate -and -not $CheckOnly -and -not $Install -and -not $Restart -and -not (Get-VRServer) -and
+if ($AutoUpdate -and $fromInstall -and -not $NoUpdate -and -not $CheckOnly -and -not $Install -and -not $Restart -and -not $FixOnly -and -not (Get-VRServer) -and
     (Test-Path (Join-Path $PSScriptRoot 'Update-StartVR.ps1'))) {
     $u = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\Update-StartVR.ps1`" -Auto -InstallDir `"$InstallDir`"" -WindowStyle Hidden -PassThru
     if (-not $u.WaitForExit(120000)) { try { $u.Kill() } catch { }; Write-Log 'WARN' 'Update check timed out' }
     elseif ($u.ExitCode -eq 10) {
         Ok 'Start VR was updated - starting the new version.'
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $InstallDir 'Start-VR.ps1') -NoUpdate -InstallDir $InstallDir -HubWaitSeconds $HubWaitSeconds
+        $fx = if ($script:FixSet.Count) { $script:FixSet -join ',' } else { 'none' }
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $InstallDir 'Start-VR.ps1') -NoUpdate -InstallDir $InstallDir -HubWaitSeconds $HubWaitSeconds -Fix $fx
         exit $LASTEXITCODE
     }
 }
@@ -918,6 +973,28 @@ if ($Install) {
     $CheckOnly = $true
 }
 
+if (-not $CheckOnly -and -not $Install) { Clear-LiveIssues }   # a new start / fix: old reports are stale
+
+if ($FixOnly) {
+    if (Test-Fix 'vivehub') {
+        if (-not $S.Hub) { Bad 'VIVE Hub is not installed.' }
+        elseif (Test-AppRunning $S.Hub) { Ok 'VIVE Hub is running' }
+        else { Start-App $S.Hub; Fixed 'Started VIVE Hub' }
+    }
+    if (Test-Fix 'apps') {
+        if (Get-VRServer) { Start-Companions $S } else { Info 'SteamVR is not running - the apps start with it (press Start VR).' }
+    }
+    if ((Test-Fix 'steamvr') -or (Test-Fix 'calibration') -or (Test-Fix 'openxr') -or (Test-Fix 'usb')) {
+        Protect-Calibration $S
+        Repair-SteamVRSettings $S
+        Repair-OpenXR $S
+        Repair-UsbSuspend
+    }
+    Write-Host ''
+    if ($script:Unresolved -gt 0) { Write-Host "$($script:Unresolved) problem(s) could not be fixed (see [!!] above)." -ForegroundColor Red; exit 1 }
+    exit 0
+}
+
 if ($Restart -and -not $CheckOnly) {
     Info 'Closing SteamVR, Space Calibrator and companion apps (VIVE Hub keeps running)...'
     Stop-Watchdog
@@ -928,7 +1005,7 @@ $vrRunning = Get-VRServer
 if ($vrRunning -and -not $CheckOnly) {
     Write-Host ''
     Write-Host 'SteamVR is already running.' -ForegroundColor Yellow
-    if ($WatchdogEnabled) { Start-Watchdog; Write-Host 'Crash protection is on for this session.' }
+    if ($WatchdogEnabled) { Start-Watchdog; Write-Host 'Problem watching is on for this session.' }
     Write-Host 'If something is not working, use "Restart VR".'
     exit 0
 }
@@ -941,8 +1018,9 @@ Repair-UsbSuspend
 
 Write-Host ''
 if ($CheckOnly) {
+    if ($script:NeedsFix -gt 0) { Write-Host "$($script:NeedsFix) thing(s) can be fixed: press Fix in the Start VR app (or run Start-VR.ps1 -Fix all)." -ForegroundColor Yellow }
     if ($script:Unresolved -gt 0) { Write-Host "$($script:Unresolved) problem(s) need attention (see [!!] above)." -ForegroundColor Red; exit 1 }
-    Write-Host 'All good. Anything marked [WOULD FIX] is fixed automatically by Start VR.' -ForegroundColor Cyan
+    if ($script:NeedsFix -eq 0) { Write-Host 'All good.' -ForegroundColor Cyan }
     exit 0
 }
 
@@ -950,7 +1028,7 @@ Start-HubAndSteamVR $S
 
 if ($WatchdogEnabled) {
     Start-Watchdog
-    Ok 'Crash protection on: Space Calibrator and apps start when SteamVR is ready, and SteamVR recovers by itself after a crash.'
+    Ok 'Watching for problems: Space Calibrator and apps start when SteamVR is ready; anything that goes wrong shows up in the Start VR app.'
 } else {
     if (Wait-VRServer $SteamVRStartTimeoutSeconds) { Start-Sleep -Seconds $CompanionStartDelaySeconds; Start-Companions $S }
     else { Bad "SteamVR did not start within $SteamVRStartTimeoutSeconds s." }

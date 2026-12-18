@@ -2,6 +2,20 @@
 
 Bump `$StartVRVersion` in `Start-VR.ps1` with every change.
 
+## 1.3.0 - 2026-12-18
+- **One app.** Everything is now in one simple window, "Start VR" (`launcher\StartVRApp.cs`,
+  compiled on each PC): big Start VR button, "Something's wrong?" troubleshooter (equipment +
+  programs in plain words), the live tracking view and reflections check *inside* the app,
+  Restart VR, and a "For helpers..." menu. One desktop icon instead of three.
+- **Nothing is fixed automatically any more.** Problems are shown with a Fix button and
+  "Fix all" (`-Fix <ids>`, `-FixOnly`, `[NEEDS FIX] ... (fix: id)` output).
+- **During play** the watchdog only reports (`live-issues.json`): a quiet notification + flashing
+  taskbar, never stealing focus from the game; a SteamVR crash brings the app to the front with
+  "Fix it". The app also warns about devices off/lost and low batteries.
+- The file to give a PC is now `StartVR.exe`: installs (small progress window) and opens the
+  app; double-clicking it again just opens the app.
+- Updating from 1.2.0 removes the old launcher .exe files and icons.
+- Self-tests: 116 checks (incl. an automatic walk through every page of the app).
 ## 1.2.0 - 2026-12-18
 - **No more .bat files.** New PCs get one file, `StartVR-Setup.exe` (built with every
   release, the kit embedded): double-click, one "Start VR is installed" message.

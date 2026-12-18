@@ -10,7 +10,7 @@
           it in the kit. The PUBLIC key is written to the kit (update-key.xml).
       Publish-Update.ps1 -SetSource "https://github.com/OWNER/REPO/releases/latest/download"
           (or a folder / network share). Written to the kit (update-source.txt).
-      Then give StartVR-Setup.exe (built with every release) to each PC once.
+      Then give StartVR.exe (built with every release) to each PC once.
       From then on they update themselves.
 
     Every release:
@@ -128,18 +128,18 @@ $rsa.Clear()
 [IO.File]::WriteAllText((Join-Path $Output 'latest.json'), ($m | ConvertTo-Json), $Utf8)
 Write-Host "Built $zipPath ($($files.Count) files) and latest.json (v$version, signed)" -ForegroundColor Green
 
-# ---- StartVR-Setup.exe: the one file to give a new PC (the release zip embedded) ----
-$setupPath = Join-Path $Output 'StartVR-Setup.exe'
+# ---- StartVR.exe: the one file to give a PC (the release zip embedded; installs, then opens the app) ----
+$setupPath = Join-Path $Output 'StartVR.exe'
 if (Test-Path $setupPath) { Remove-Item $setupPath }
 $src = [IO.File]::ReadAllText((Join-Path $Kit 'tools\Setup.cs')).Replace('__VERSION__', $version)
 $cp = New-Object CodeDom.Compiler.CompilerParameters
 $cp.GenerateExecutable = $true
 $cp.OutputAssembly = $setupPath
 $cp.CompilerOptions = "/target:winexe /optimize+ /resource:`"$zipPath`",kit.zip"
-foreach ($ref in 'System.dll', 'System.Windows.Forms.dll', 'System.IO.Compression.dll') { [void]$cp.ReferencedAssemblies.Add($ref) }
+foreach ($ref in 'System.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.IO.Compression.dll') { [void]$cp.ReferencedAssemblies.Add($ref) }
 $res = (New-Object Microsoft.CSharp.CSharpCodeProvider).CompileAssemblyFromSource($cp, $src)
-if ($res.Errors.HasErrors -or -not (Test-Path $setupPath)) { throw ('Building StartVR-Setup.exe failed: ' + (($res.Errors | ForEach-Object { $_.ToString() }) -join '; ')) }
-Write-Host "Built $setupPath (give this ONE file to a new PC)" -ForegroundColor Green
+if ($res.Errors.HasErrors -or -not (Test-Path $setupPath)) { throw ('Building StartVR.exe failed: ' + (($res.Errors | ForEach-Object { $_.ToString() }) -join '; ')) }
+Write-Host "Built $setupPath (give this ONE file to a PC)" -ForegroundColor Green
 if ($GitHubRepo) {
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw 'GitHub CLI (gh) not found.' }
     $n = if ($Notes) { $Notes } else { "Start VR v$version" }
@@ -147,5 +147,5 @@ if ($GitHubRepo) {
     if ($LASTEXITCODE -ne 0) { throw 'gh release create failed.' }
     Write-Host "Published GitHub release v$version on $GitHubRepo" -ForegroundColor Green
 } else {
-    Write-Host 'Now copy latest.json and the zip to the update source (and give StartVR-Setup.exe to new PCs).' -ForegroundColor Cyan
+    Write-Host 'Now copy latest.json and the zip to the update source (and give StartVR.exe to new PCs).' -ForegroundColor Cyan
 }

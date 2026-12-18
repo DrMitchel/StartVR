@@ -4,60 +4,74 @@ VIVE Focus Vision (DisplayPort) + Index controllers + Space Calibrator + SteamVR
 
 Works on any PC with this setup. Nothing to edit: Steam, SteamVR, VIVE Hub,
 Space Calibrator and VRCFaceTracking are found automatically.
+Everything is in ONE app: "Start VR".
 
 
 INSTALL (once per PC)
 ---------------------
-1. Double-click "StartVR-Setup.exe" (from the GitHub release page, or the
-   copy you were sent). One message tells you when it's done.
+1. Double-click "StartVR.exe" (from the GitHub release page, or the copy you
+   were sent). A small "Getting Start VR ready..." window shows for a
+   moment, then the Start VR app opens.
    If Windows says "Windows protected your PC": More info > Run anyway.
    - Installs to %LOCALAPPDATA%\StartVR (no admin needed)
-   - Adds "Start VR", "Restart VR" and "Debug VR" to the Desktop and Start Menu
+   - Adds ONE icon, "Start VR", to the Desktop and Start Menu
    - Adds "Start VR" to Settings > Apps (that's also where you uninstall it)
-   - Checks the PC and lists anything that needs attention.
+   Double-clicking StartVR.exe again later just opens the app.
 2. Calibrate Space Calibrator once (see TRACKING below). From then on the
-   calibration is backed up and restored automatically.
+   calibration is backed up all the time.
 
 
 DAILY USE
 ---------
 Base stations on, headset on (DisplayPort into the GRAPHICS CARD), Index
-controllers on, then double-click  START VR.  That's it.
+controllers on, then open  START VR  and press the big green button.
 
-What happens:
-- Repairs everything that tends to break (SteamVR Safe Mode, disabled
-  drivers, multi-driver mode, OpenXR runtime, USB power saving).
-- Checks the Space Calibrator calibration; restores the last good one if lost.
-- Starts VIVE Hub, waits for the headset, starts SteamVR.
-- A hidden watchdog takes over:
-    * starts Space Calibrator + face tracking when SteamVR is ready
-    * restarts them if they crash
-    * if SteamVR CRASHES: cleans up, repairs, and brings everything back
-      automatically, calibration included
-    * if VIVE Hub closes: starts it again (SteamVR and your game are left
-      running)
-    * backs up the calibration every 5 minutes
-    * stops by itself when you close SteamVR normally
-  (After 3 crashes in 15 minutes it stops and shows a message, so it can
-  never loop forever.)
+The app:
+- Checks everything that tends to break (SteamVR Safe Mode, disabled
+  drivers, multi-driver mode, OpenXR runtime, USB power saving, a lost
+  Space Calibrator calibration).
+- NOTHING IS CHANGED WITHOUT ASKING. Each problem is shown in plain words
+  with a "Fix" button, plus "Fix all and start VR". You can also start
+  anyway without fixing.
+- Starts VIVE Hub, waits for the headset, starts SteamVR, then Space
+  Calibrator and face tracking.
 
-Start VR also installs signed updates by itself (see UPDATES), so you never need to send a new setup file.
+While you play, Start VR keeps watching, but never interrupts the game:
+- If something goes wrong (Space Calibrator or face tracking closed,
+  VIVE Hub closed, the headset/a controller/a tracker lost, a battery low)
+  a small notification appears and the Start VR button on the taskbar
+  flashes. Open it when you are ready: the problem has a "Fix" button.
+- If SteamVR itself CRASHES (the game has stopped anyway), Start VR comes
+  to the front with "SteamVR crashed" and a "Fix it" button that brings
+  everything back, calibration included.
+- The calibration is backed up every 5 minutes.
+- It stops watching when you close SteamVR normally.
 
-Something weird mid-session?  Double-click  RESTART VR.
-It closes SteamVR, Space Calibrator and the companion apps, and starts them
-again from a clean state. VIVE Hub is never closed (it may be updating the
-headset). If VIVE Hub itself is stuck, close it yourself, then Start VR.
+"Restart VR" (on the main screen) closes SteamVR, Space Calibrator and the
+companion apps and starts them again from a clean state. VIVE Hub is never
+closed (it may be updating the headset).
 
 
-DEBUG VR - FIND OUT WHY TRACKING GLITCHES
------------------------------------------
-Hands darting around, trackers jumping, body flying off? Start VR as usual,
-then double-click  DEBUG VR.  A simple page opens in your browser:
+SOMETHING'S WRONG?  (the blue button)
+-------------------------------------
+Checks everything in one go and lists it in plain words:
+  - Your equipment: headset, hands, trackers (should be 3), base stations,
+    batteries - each "OK" or what's wrong + what to do.
+  - Programs and settings: VIVE Hub, Space Calibrator, its driver, the
+    calibration, face tracking, OVR apps, USB dongles.
+Anything that can be fixed has a "Fix" button.
+
+"Watch my tracking live" opens the tracking check inside the app:
   - one big message: "Tracking looks good", or what is wrong + ONE thing to try
   - each device with a coloured dot (good / jumpy / lost / charge me)
   - a picture of where everything is, seen from above
-  - three buttons: "It just glitched!", "Check for reflections", "Finish"
-Everything technical is hidden under "Show details (for helpers)".
+  - "It just glitched!" (or the M key): press it the moment you SEE a glitch
+    in the headset. If nothing was detected at that moment, the game
+    stuttered; the tracking itself was fine.
+  - "Check for reflections": put everything down, step away, 30 seconds,
+    then a plain answer.
+  - "Finish" saves the results in %LOCALAPPDATA%\StartVR\debug-reports
+    ("Open the results folder") - send the newest file to whoever is helping.
 
 What it can tell apart:
 
@@ -83,42 +97,38 @@ What it can tell apart:
   Base stations lost      Several devices lost tracking at once: base
                           station power, position, channel or sunlight.
 
-How to use it
-  - Just play normally with the page open on the monitor (or in OVR Toolkit).
-  - The moment you SEE a glitch in the headset, press "It just glitched!"
-    (or M). If nothing was detected at that moment, the game stuttered;
-    the tracking itself was fine.
-  - "Check for reflections" walks you through a 30 second test: put
-    everything down, step away, read the result.
-  - Press "Finish" when done. A report (.txt to read, .json with all data)
-    is saved in %LOCALAPPDATA%\StartVR\debug-reports - send it to whoever
-    is helping you.
-  - Helpers: "Show details" has every number, the event log, the Walk test
-    (red dots show WHERE tracking breaks) and the Headset IR test.
-    "Debug VR.exe" -Detailed prints everything in the black window too.
-Debug VR only reads tracking data: it never changes any setting, never
-starts SteamVR, and the page is only reachable from this PC.
-To try it without VR:  "Debug VR.exe" -Simulate   (fake devices + faults).
+The tracking check only reads tracking data: it never changes any setting,
+never starts SteamVR, and nothing is reachable from outside this PC.
+
+
+FOR HELPERS (the "For helpers..." link on the main screen)
+---------------------------------------------------------
+- Full setup check (technical): every detail, changes nothing.
+- Tracking check live / Demo (fake devices + faults, no VR needed) /
+  Tracking details in the browser (every number, event log, Walk test,
+  Headset IR test).
+- Check for updates, open the reports / logs folders, uninstall, version.
 
 
 UPDATES
 -------
-Start VR checks for an update every time you start it (only while SteamVR
-is closed) and installs it by itself. "Update Start VR" does the same by
-hand (Start Menu, or "Update Start VR.exe" in %LOCALAPPDATA%\StartVR);
-"Update Start VR.exe" -Rollback goes back to the previous version.
+Start VR checks for an update every time you start VR (only while SteamVR
+is closed) and installs it by itself; "For helpers... > Check for updates"
+does the same by hand.
 - Only updates signed by the kit's publisher are accepted (checked with the
   key in update-key.xml) and the download must match the signed checksum;
   anything else is refused.
 - The current version is backed up first and put back automatically if the
   update fails. Your StartVR.local.ps1, calibration, logs and reports are
-  never touched.
+  never touched. (Update-StartVR.ps1 -Rollback goes back by hand.)
 - No internet / no update source: Start VR just carries on as normal.
 
 SAFETY - what Start VR will and won't do
 -----------------------------------------
+- Never fixes or changes anything unless you press Fix / Fix all (or
+  Restart VR / Start VR, which only start and stop the VR programs).
 - Never deletes your files. It only ever removes its own old logs/backups
-  and, on uninstall, its own scripts and shortcuts.
+  and, on uninstall, its own scripts and shortcut.
 - Never closes VIVE Hub, games, or any program it can't positively identify
   by its full path. Apps get a polite close first (so they can save) and are
   only forced after 5 seconds.
@@ -131,17 +141,14 @@ SAFETY - what Start VR will and won't do
   driver is left alone, and if several VIVE drivers exist it won't pick one.
 - Calibration backups can only ever restore the Space Calibrator registry
   key; any other content is refused.
-- Automatic restarts are capped (3 SteamVR restarts per 15 minutes, 2 per
-  app per session), so it can never get stuck in a loop.
 - A normal SteamVR close is never treated as a crash.
-- "Check VR Setup" and "Debug VR" change nothing at all.
+- "Something's wrong?" and the tracking check change nothing at all.
 
 
 UNINSTALL
 ---------
-Settings > Apps > Start VR > Uninstall (or "Uninstall Start VR" in the Start Menu folder
-%LOCALAPPDATA%\StartVR).
-- Removes the shortcuts, scripts and programs.
+Settings > Apps > Start VR > Uninstall (or "For helpers... > Uninstall").
+- Removes the shortcut, scripts and the app.
 - Puts the OpenXR runtime and USB power setting back to what they were,
   but only if nothing else has changed them since.
 - Keeps your calibration backups, settings backups, debug reports and logs, and leaves the
@@ -158,10 +165,11 @@ crash), the glue is off and the controllers drift away from your hands.
 Level 1 - what Start VR already does
   * After a crash, SteamVR's Safe Mode blocks Space Calibrator's driver, so
     the saved calibration isn't applied - this is the usual "we have to redo
-    tracking after every crash". Start VR and the watchdog undo that before
-    every start.
+    tracking after every crash". Start VR spots that before every start and
+    after a crash, and "Fix" undoes it.
   * The calibration (stored in the registry) is backed up (last 20 copies in
-    %LOCALAPPDATA%\StartVR\calibration-backups) and restored if it's lost.
+    %LOCALAPPDATA%\StartVR\calibration-backups); if it is lost, "Fix" puts
+    the last good one back.
     To go back to an older one: close SteamVR, double-click that .reg file.
 
 Level 2 - settings (once)
@@ -204,10 +212,9 @@ ONE-TIME CLEAN-UP (stops things changing underneath you)
 
 TROUBLESHOOTING
 ---------------
-- Tracking glitches: run DEBUG VR (above).
-- Logs: %LOCALAPPDATA%\StartVR\logs  (start-vr-*.log, watchdog-*.log, update-*.log)
-- "Check VR Setup" reports problems without changing anything.
-- Start VR changes only:
+- Start with the blue "Something's wrong?" button.
+- Logs: %LOCALAPPDATA%\StartVR\logs  (start-vr-*.log, watchdog-*.log, update-*.log, setup-*.log)
+- When you press Fix, Start VR changes only:
     Steam\config\steamvr.vrsettings - only these keys: activateMultipleDrivers,
       enableSafeMode, blocked_by_safe_mode, the lighthouse / Space Calibrator /
       VIVE driver "enable" switch, and a forcedDriver that forces another headset

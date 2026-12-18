@@ -4,8 +4,8 @@ Read this before changing anything. `README.txt` is the end-user guide;
 this file is for whoever (human or Claude) edits the kit.
 
 ## What this is
-A one-click, self-healing launcher (Windows PowerShell 5.1 + small .exe launchers, no .bat files)
-for this exact VR setup:
+ONE simple app ("Start VR", WinForms, compiled on each PC) on top of Windows PowerShell 5.1
+scripts, that starts and troubleshoots this exact VR setup:
 
 - **HTC VIVE Focus Vision** in **DisplayPort mode**, bridged to SteamVR by
   **VIVE Hub** (VIVE Hub provides the SteamVR headset driver).
@@ -17,14 +17,25 @@ for this exact VR setup:
 
 The user's goal: an Index-like "just works" experience on **any PC with this
 setup**, with no re-setup and no recalibration after crashes or restarts.
+The person using it is **not tech savvy and gets overwhelmed easily**: one icon, one window,
+plain words, big buttons. Technical things go behind "For helpers...".
+
+## The user's rules for the app (v1.3.0, keep them)
+- **Nothing is fixed automatically.** Every problem is *shown* (plain words) with a **Fix**
+  button, plus **Fix all** / "Fix all and start VR". "Start VR without fixing" is always possible.
+- **Never interrupt gameplay.** Problems during play = tray balloon + flashing taskbar button,
+  no focus stealing (`ShowWithoutActivation`, `/notify` starts minimized). Only an urgent issue
+  (SteamVR crashed - the game has stopped anyway) brings the window to the front.
+- It must say what's wrong whenever software or hardware misbehaves (watchdog + live device checks).
+- "Send to owner" (uploading reports) was discussed and put **on hold** by the user. Don't add it unasked.
 
 ## Files
 | File | Purpose |
 |---|---|
-| `Start-VR.ps1` | Everything. Modes: default (repair + launch + watchdog), `-Restart`, `-CheckOnly`, `-Install`, `-Uninstall`, `-Watch` (internal). |
-| `launcher/Launcher.cs` | Source of the icons' .exe files. `-Install` compiles it **on each PC** (`Build-Launchers`, CodeDom, so no downloaded .exe and no SmartScreen warning) and copies it as `Start VR.exe`, `Restart VR.exe`, `Check VR Setup.exe`, `Debug VR.exe`, `Update Start VR.exe`, `Uninstall Start VR.exe` (`$script:LauncherNames`). The exe's own file name picks the script + switch; extra args are passed on. If the build fails the shortcuts point at powershell.exe directly. |
-| `tools/Setup.cs` | `StartVR-Setup.exe` (built by the publisher with the release zip embedded as resource `kit.zip`): extracts to %TEMP%, runs `Start-VR.ps1 -Install -NoUpdate` hidden, shows one MessageBox (problems = the `[!!]` lines), saves `logs\setup-*.log`. `/quiet /installdir /shortcutdir` for tests. |
-| `Debug-VR.ps1` | Read-only live tracking diagnostics (see "Debug VR" below). `-Simulate`, `-NoBrowser`, `-DurationSeconds`, `-Port`. |
+| `Start-VR.ps1` | The engine. Modes: default (check, fix only what `-Fix` names, launch, watchdog), `-Restart`, `-CheckOnly`, `-FixOnly -Fix <ids>`, `-Install`, `-Uninstall`, `-Watch` (internal). Fix ids: `steamvr`, `calibration`, `openxr`, `usb`, `apps`, `vivehub`, `all`, `none`. Problems print as `  [NEEDS FIX] <text>  (fix: <id>)` (the app parses this), unfixable ones as `  [!!] <text>`. |
+| `launcher/StartVRApp.cs` | **The app** (`Start VR.exe`, the only icon). `-Install` compiles it **on each PC** with `debug/TrackingProbe.cs` (`Build-Launchers`, CodeDom winexe, icon from SteamVR's vrmonitor.exe; no downloaded .exe, no SmartScreen warning). Pages: Home (status, issue cards with Fix / Fix all, Start VR, Something's wrong?, Restart VR, For helpers...), Trouble (runs `Debug-VR.ps1 -Prepare` + `Start-VR.ps1 -CheckOnly`, shows equipment + software cards), Tracking (live view in-process via the shared Probe on 48765, wizard, Finish -> `Debug-VR.ps1 -SummarizeReport`). Reads `live-issues.json` every 2 s. Args: `/notify` (start minimized, no focus), `/uninstall [/quiet] [/shortcutdir]` (Settings > Apps), `/demo`, `/autotest <dir>` (visits every page, writes `results.txt` + PNG screenshots, used by the tests - look at the PNGs after UI changes). Single instance per install dir. If the build fails the shortcut points at powershell.exe directly. |
+| `tools/Setup.cs` | `StartVR.exe`, the ONE file you give a PC (built by the publisher with the release zip embedded as resource `kit.zip`). If the installed version >= its own and `Start VR.exe` exists: just opens the app. Otherwise a small "Getting Start VR ready..." window, extracts to %TEMP%, runs `Start-VR.ps1 -Install -NoUpdate` hidden, saves `logs\setup-*.log`, opens the app (MessageBox only on failure). `/quiet /nolaunch /installdir /shortcutdir` for tests. |
+| `Debug-VR.ps1` | Read-only live tracking diagnostics (see "Debug VR" below). `-Simulate`, `-NoBrowser`, `-DurationSeconds`, `-Port`. For the app: `-Prepare <file>` (line 1 = SteamVR path, line 2 = software check JSON) and `-SummarizeReport <json>` (writes the .txt, prints its path). |
 | `debug/TrackingProbe.cs` | C# (compiled at runtime by `Add-Type`): OpenVR binding, sampler, glitch analyzer, simulator, 127.0.0.1 web server. **Must stay C# 5** (PS 5.1 compiler). |
 | `debug/debug-view.html` | The live page (self-contained, no CDN; polls `/state`). |
 | `Update-StartVR.ps1` | Signed self-update (`-CheckOnly`, `-Rollback`, `-Auto` = used by Start VR, exit 10 = updated). |
@@ -41,15 +52,18 @@ setup**, with no re-setup and no recalibration after crashes or restarts.
 runtime file, add it there (sub-folder paths like `debug\x` work). `tests/`,
 `tools/`, `CLAUDE.md` and `CHANGELOG.md` are dev files and are deliberately not installed.
 **No .exe files in the kit or the update zip** (the updater only accepts text files, and
-older updaters in the field would refuse them): launchers are built on each PC.
-`-Install` also removes our old v1.0/1.1 `.bat` files (`$script:OldKitFiles`, exact names only)
+older updaters in the field would refuse them): the app is built on each PC (an in-use exe is
+renamed to `*.exe.old-<ticks>` first), so updates can change the app too.
+`-Install` also removes our old v1.0-1.2 `.bat`/`.exe` launchers and their icons (`$script:OldKitFiles`, exact names only)
 and registers `HKCU\...\Uninstall\StartVR` (Settings > Apps); a non-default `-InstallDir`
 (tests) gets its own `StartVR-<hash>` key so tests never touch the real entry.
 `Debug-VR.ps1` and `Update-StartVR.ps1` reuse Start-VR.ps1's functions by dot-sourcing it
 with `-LoadOnly` (returns before main). Careful: dot-sourcing re-binds Start-VR.ps1's
 parameters in the caller's scope (Update-StartVR saves/restores its own `-CheckOnly`).
 
-## How it works (default mode)
+## How it works (default mode = what the app's Start VR button runs, with `-Fix <ids|none>`)
+Every repair below first checks whether its fix id was requested (`Test-Fix`); if not it only
+reports `[NEEDS FIX]` (`Need`) and changes nothing.
 1. `Resolve-Setup` auto-detects Steam (registry), every Steam library
    (`libraryfolders.vdf`), SteamVR, VIVE Hub, Space Calibrator (driver via
    SteamVR `drivers\` + `%LOCALAPPDATA%\openvr\openvrpaths.vrpath`
@@ -70,13 +84,20 @@ parameters in the caller's scope (Update-StartVR saves/restores its own `-CheckO
    then `steam://rungameid/250820` (SteamVR).
 6. `Start-Watchdog` spawns a hidden `powershell -File Start-VR.ps1 -Watch`
    (single instance via mutex `Local\StartVR-Watchdog`). `Invoke-Watchdog`
-   starts companions once `vrserver` is up, restarts crashed companions,
-   restarts VIVE Hub if it disappears (without touching SteamVR), backs up
-   the calibration every 5 minutes, and on a SteamVR **crash** runs
-   stop -> repair -> restore calibration -> relaunch. It exits when
-   SteamVR closes normally.
+   starts companions once `vrserver` is up and backs up the calibration every
+   5 minutes. It **never fixes anything**: problems (`steamvr-start`, `vivehub`,
+   `app-<name>`, `crash` = urgent) are written with `Set-LiveIssue` to
+   `live-issues.json` in the install dir (fields id, title, text, fix, urgent, time) and
+   removed when solved (`Remove-LiveIssue`); `Show-AppQuietly` starts `Start VR.exe /notify`
+   if the app isn't open. Normal SteamVR exit -> `Clear-LiveIssues` and exit.
+7. The app adds live device checks of its own (after VR ran 45 s): device off / lost,
+   low battery (< 15%), trackers expected = 3, base stations = 2 (`Cfg` in StartVRApp.cs).
+   Its Fix buttons run `Start-VR.ps1 -FixOnly -Fix <ids>` (restart issues: `-Restart -Fix steamvr,calibration`).
 
 ## Debug VR (tracking diagnostics)
+- Since v1.3.0 the app shows the live tracking view itself (same Probe, in-process; the shared
+  probe serves `http://127.0.0.1:48765/` for "Show all details"). `Debug-VR.ps1` + the browser page
+  remain for helpers.
 - **Keep the default UI simple.** The person using it gets overwhelmed easily
   (user's request). The page opens on a simple view: one plain-language status
   (top finding via the `key` field -> `FRIENDLY` texts in debug-view.html), device
@@ -123,8 +144,8 @@ parameters in the caller's scope (Update-StartVR saves/restores its own `-CheckO
   `/reset`, `/test`, `/stoptest`. TcpListener on `IPAddress.Loopback` only.
 
 ## Updates (publisher -> every PC)
-- Release = `latest.json` + `StartVR-vX.Y.Z.zip` at the update source, plus `StartVR-Setup.exe`
-  (for new PCs only; updates never use it).
+- Release = `latest.json` + `StartVR-vX.Y.Z.zip` at the update source, plus `StartVR.exe`
+  (the one file for a PC; updates never use it). v1.2.0 called it `StartVR-Setup.exe`.
   `latest.json`: product, version, file, sha256, size, notes, published,
   signature = base64 RSA-SHA256 (PKCS#1 v1.5) over the lower-cased text
   `"StartVR-update\n<version>\n<file>\n<sha256>"` (same function in both scripts).
@@ -163,7 +184,9 @@ The user explicitly asked that the kit never be destructive. Every change must k
 6. **Record originals** (`original-settings.json`) before system-level
    changes; `-Uninstall` reverts them only if the current value is still the one we set.
 7. **Calibration restores** may only contain the Space Calibrator key (`Test-CalibrationFile`).
-8. **Cap automatic actions** (3 SteamVR restarts / 15 min, 2 per companion per session).
+8. **Nothing is fixed automatically** (user's rule, v1.3.0): repairs, restores and restarts
+   happen only for fix ids the user pressed (`-Fix`), and the watchdog only reports.
+   During play never steal focus, except for a SteamVR crash.
 9. **`-CheckOnly` must change nothing** (no files, no logs, no registry).
 10. **The watchdog must never treat a normal SteamVR quit as a crash.**
 11. **Debug VR is read-only**: Background OpenVR app only (never Scene/Overlay, never starts
@@ -177,7 +200,7 @@ The user explicitly asked that the kit never be destructive. Every change must k
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\Test-StartVR.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File Start-VR.ps1 -CheckOnly
 ```
-- The self-tests (104 checks) are safe on any PC. Debug/updater tests use the simulator, a temp
+- The self-tests (116 checks, incl. the app `/autotest`) are safe on any PC. Debug/updater tests use the simulator, a temp
   copy of the kit, temp keys and a temp folder as update source. They use a temp folder, a copy of the
   SteamVR settings and throwaway `HKCU\Software\StartVR-SelfTest*` keys,
   and never launch VR software. Install/uninstall tests are skipped if
@@ -225,6 +248,9 @@ Verify these on the real VR PC and update this list:
   tune `JumpCm` / `FreezeSec` if normal motion produces events. Lighthouse dongle count uses
   USB `VID_28DE&PID_2101` (Watchman); HTC tracker dongles may differ.
 - OVR Advanced Settings' own settings are not read (file location/format unknown).
+- **The app's live probe during play** (Background OpenVR app inside Start VR.exe) is only tested
+  against the simulator. Check it doesn't hurt frame timing; the device thresholds (45 s grace,
+  battery 15%) are guesses. The app UI has only been seen in `/autotest` screenshots.
 
 ## Tracking advice given to the user (don't contradict without reason)
 - Space Calibrator slip comes from the headset's own tracking origin moving.
@@ -240,4 +266,5 @@ Verify these on the real VR PC and update this list:
   instead of fixed waits.
 - Base-station power management over PC Bluetooth.
 - Optional start at Windows login.
-- Sign StartVR-Setup.exe with a code-signing certificate (removes the SmartScreen warning).
+- Sign StartVR.exe with a code-signing certificate (removes the SmartScreen warning).
+- "Send to owner" for reports (on hold by the user).

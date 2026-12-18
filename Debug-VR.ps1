@@ -19,6 +19,10 @@
       Debug-VR.ps1                 SteamVR must already be running (use Start VR)
       Debug-VR.ps1 -Simulate       fake devices with injected faults (demo / testing)
       Debug-VR.ps1 -NoBrowser -DurationSeconds 60    headless run, then save report
+    Used by the Start VR app (no window):
+      Debug-VR.ps1 -Prepare <file>          software check only; writes line 1 = SteamVR folder,
+                                            line 2 = software check JSON, then exits
+      Debug-VR.ps1 -SummarizeReport <json>  writes the .txt summary next to a saved report
 #>
 [CmdletBinding()]
 param(
@@ -27,6 +31,8 @@ param(
     [int]$DurationSeconds = 0,          # 0 = until you press Q
     [int]$Port = 48765,
     [switch]$Detailed,                  # print every check in this window (helpers)
+    [string]$Prepare = '',
+    [string]$SummarizeReport = '',
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'StartVR')
 )
 
@@ -39,6 +45,8 @@ if (-not [Environment]::Is64BitProcess -and [Environment]::Is64BitOperatingSyste
     if ($Simulate) { $a += ' -Simulate' }
     if ($NoBrowser) { $a += ' -NoBrowser' }
     if ($Detailed) { $a += ' -Detailed' }
+    if ($Prepare) { $a += " -Prepare `"$Prepare`"" }
+    if ($SummarizeReport) { $a += " -SummarizeReport `"$SummarizeReport`"" }
     $p = Start-Process $ps64 -ArgumentList $a -NoNewWindow -Wait -PassThru
     exit $p.ExitCode
 }
@@ -188,6 +196,20 @@ function Remove-OldReports {
 }
 
 # ==================================================================
+# ---- helper modes for the Start VR app (read-only check / summary, no window) ----
+if ($Prepare) {
+    $S = Invoke-SoftwareCheck 6>$null
+    $vrPath = if ($S) { [string]$S.SteamVR } else { '' }
+    $sw = (@{ items = @($script:SwItems) } | ConvertTo-Json -Depth 5 -Compress)
+    [IO.File]::WriteAllText($Prepare, $vrPath + "`r`n" + $sw, (New-Object Text.UTF8Encoding $false))
+    exit 0
+}
+if ($SummarizeReport) {
+    $txt = Write-ReportSummary $SummarizeReport
+    Remove-OldReports
+    if ($txt) { Write-Output $txt; exit 0 } else { exit 1 }
+}
+
 Write-Host ''
 Write-Host "Debug VR (Start VR v$StartVRVersion)" -ForegroundColor Cyan
 if ($Simulate) { Write-Host 'SIMULATION MODE: fake devices with injected faults, for trying out the tool.' -ForegroundColor Yellow }

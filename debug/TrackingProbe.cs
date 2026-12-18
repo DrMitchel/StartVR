@@ -243,6 +243,7 @@ namespace StartVRDebug
 
         public string ActiveTest = ""; public double TestStart, TestEnd;
         public List<string> TestResultsJson = new List<string>();
+        public List<TestRun> TestRuns = new List<TestRun>();      // same results, for the Start VR app
 
         public DeviceState SetDevice(DeviceInfo info)
         {
@@ -544,6 +545,7 @@ namespace StartVRDebug
         {
             if (ActiveTest.Length == 0) return;
             string name = ActiveTest; ActiveTest = "";
+            TestRun run = new TestRun(); run.Name = name;
             StringBuilder sb = new StringBuilder();
             sb.Append("{\"name\":").Append(J.Str(name)).Append(",\"start\":").Append(J.Num(TestStart)).Append(",\"end\":").Append(J.Num(t)).Append(",\"devices\":[");
             bool first = true;
@@ -552,6 +554,7 @@ namespace StartVRDebug
                 if (s.Info.IsBaseStation) continue;
                 double jit = s.TJitterCount > 0 ? s.TJitterSum / s.TJitterCount : -1;
                 string verdict = TestVerdict(name, s, jit, t - TestStart);
+                run.Index.Add(s.Info.Index); run.DeviceName.Add(s.Info.Name); run.Verdict.Add(verdict);
                 if (!first) sb.Append(','); first = false;
                 sb.Append("{\"index\":").Append(s.Info.Index).Append(",\"name\":").Append(J.Str(s.Info.Name))
                   .Append(",\"jumps\":").Append(s.TJumps).Append(",\"spikes\":").Append(s.TSpikes).Append(",\"dropouts\":").Append(s.TDropouts)
@@ -561,6 +564,7 @@ namespace StartVRDebug
             }
             sb.Append("]}");
             TestResultsJson.Add(sb.ToString());
+            TestRuns.Add(run);
         }
 
         static string TestVerdict(string test, DeviceState s, double jit, double dur)
@@ -585,7 +589,23 @@ namespace StartVRDebug
         // ---- diagnosis: ranked findings with advice
         public string DiagnosisJson()
         {
-            List<string[]> items = new List<string[]>();   // score, severity, title, key, device, evidence, advice
+            List<string[]> items = Diagnosis();
+            StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (i > 0) sb.Append(',');
+                sb.Append("{\"severity\":").Append(J.Str(items[i][1])).Append(",\"title\":").Append(J.Str(items[i][2]))
+                  .Append(",\"key\":").Append(J.Str(items[i][3])).Append(",\"device\":").Append(J.Str(items[i][4]))
+                  .Append(",\"evidence\":").Append(J.Str(items[i][5])).Append(",\"advice\":").Append(J.Str(items[i][6])).Append('}');
+            }
+            sb.Append(']');
+            return sb.ToString();
+        }
+
+        // Ranked findings: each = { score, severity, title, key, device, evidence, advice }, most important first.
+        public List<string[]> Diagnosis()
+        {
+            List<string[]> items = new List<string[]>();
             int headset = Get("headset"), calib = Get("calibration"), optical = Get("optical"), play = Get("playspace"),
                 radio = Get("radio"), allLost = Get("all_lost"), occl = Get("occlusion");
             if (headset > 0)
@@ -631,16 +651,7 @@ namespace StartVRDebug
                     occl + " short loss(es) on individual devices.",
                     "Normal occasionally (body blocking the base stations). If frequent, add a base station or move them higher / to opposite corners." });
             items.Sort(delegate(string[] a, string[] b) { return int.Parse(b[0]).CompareTo(int.Parse(a[0])); });
-            StringBuilder sb = new StringBuilder("[");
-            for (int i = 0; i < items.Count; i++)
-            {
-                if (i > 0) sb.Append(',');
-                sb.Append("{\"severity\":").Append(J.Str(items[i][1])).Append(",\"title\":").Append(J.Str(items[i][2]))
-                  .Append(",\"key\":").Append(J.Str(items[i][3])).Append(",\"device\":").Append(J.Str(items[i][4]))
-                  .Append(",\"evidence\":").Append(J.Str(items[i][5])).Append(",\"advice\":").Append(J.Str(items[i][6])).Append('}');
-            }
-            sb.Append(']');
-            return sb.ToString();
+            return items;
         }
 
         int Get(string cause) { int n; CauseCounts.TryGetValue(cause, out n); return n; }
@@ -695,6 +706,13 @@ namespace StartVRDebug
               .Append(",\"detail\":").Append(J.Str(e.Detail)).Append(",\"test\":").Append(J.Str(e.Test))
               .Append(",\"pos\":").Append(e.Pos != null ? J.Arr(e.Pos) : "null").Append('}');
         }
+    }
+
+    public class TestRun
+    {
+        public string Name = "";
+        public List<int> Index = new List<int>();
+        public List<string> DeviceName = new List<string>(), Verdict = new List<string>();
     }
 
     public static class J
@@ -995,6 +1013,10 @@ namespace StartVRDebug
             else { double s = Math.Sqrt(1.0 + r22 - r00 - r11) * 2; w = (r10 - r01) / s; x = (r02 + r20) / s; y = (r12 + r21) / s; z = 0.25 * s; }
             return new double[] { x, y, z, w };
         }
+
+        // Run f on the analyzer while the sampler is paused (used by the Start VR app; keep f short).
+        public T Read<T>(Func<Analyzer, T> f) { lock (gate) return f(A); }
+        public double Uptime { get { return sw.Elapsed.TotalSeconds; } }
 
         public string Status()
         {
