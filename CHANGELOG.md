@@ -2,6 +2,19 @@
 
 Bump `$StartVRVersion` in `Start-VR.ps1` with every change.
 
+## 1.4.0 - 2026-12-18
+- **Fewer antivirus false alarms.** Windows Defender's machine-learning scan flagged the app that
+  v1.3.0 compiled on each PC ("Trojan:Win32/Bearfoos.A!ml", a false positive). Now:
+  - every PC gets the SAME ready-made app (`StartVR-App-vX.Y.Z.exe`, built once by the publisher,
+    with its own icon and version info), so it can be reported to Microsoft once for all PCs.
+    Its SHA-256 is pinned inside the signed update (`launcher/app-release.txt`); any other file
+    is refused. Building on the PC is only the fallback.
+  - `StartVR.exe` no longer runs PowerShell itself: it puts the app in place and the app runs
+    the installer.
+  - Uninstall no longer uses the `cmd ... ping ... del` self-delete trick: the app hands over to
+    the uninstall script, which waits for it to close.
+  - PCs updated from 1.2/1.3 get the ready-made app on their next update check.
+- Self-tests: 125 checks.
 ## 1.3.0 - 2026-12-18
 - **One app.** Everything is now in one simple window, "Start VR" (`launcher\StartVRApp.cs`,
   compiled on each PC): big Start VR button, "Something's wrong?" troubleshooter (equipment +

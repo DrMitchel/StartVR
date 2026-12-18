@@ -1,12 +1,15 @@
 // Setup.cs - "StartVR.exe", the ONE file you give to a PC.
 //
-// Built by tools\Publish-Update.ps1: the release zip is embedded as the
-// resource "kit.zip" and __VERSION__ is replaced with the kit version.
+// Built by tools\Publish-Update.ps1: the release zip is embedded as the resource
+// "kit.zip", the ready-made Start VR app as "app.exe", and __VERSION__ is replaced
+// with the kit version.
 // Double-click:
 //   - Start VR not installed (or older than this file): shows a small
-//     "Getting Start VR ready..." window, unpacks the kit to %TEMP%, runs
-//     Start-VR.ps1 -Install (hidden; it builds the Start VR app on this PC,
-//     makes the "Start VR" icon and the Settings > Apps entry), then opens the app.
+//     "Getting Start VR ready..." window, unpacks the kit to %TEMP%, puts the app in
+//     the install folder ("Start VR.exe") and lets THE APP run the kit's
+//     Start-VR.ps1 -Install (/runinstall; it makes the "Start VR" icon and the
+//     Settings > Apps entry). This file never starts PowerShell itself (only if it was
+//     built without app.exe). Then it opens the app.
 //   - Already installed (same or newer): just opens the Start VR app.
 // So the same file can be used every time.
 //
@@ -126,6 +129,21 @@ static class StartVRSetup
         {
             Extract(tmp);
             string script = Path.Combine(tmp, "StartVR", "Start-VR.ps1");
+            byte[] app = ReadResource("app.exe");
+            if (app != null)
+            {
+                string exe = PutApp(app);
+                string logFile = Path.Combine(tmp, "install.log");
+                string args = "/runinstall \"" + script + "\" /log \"" + logFile + "\"";
+                if (shortcutDir != null) args += " /shortcutdir \"" + shortcutDir + "\"";
+                ProcessStartInfo r = new ProcessStartInfo(exe, args);
+                r.UseShellExecute = false; r.WorkingDirectory = installDir;
+                Process rp = Process.Start(r);
+                rp.WaitForExit();
+                log = File.Exists(logFile) ? File.ReadAllText(logFile) : "(the installer wrote no log, exit code " + rp.ExitCode + ")";
+                return File.Exists(Path.Combine(installDir, "Start-VR.ps1"));
+            }
+            // built without the app (old publisher): run the installer directly
             string a = "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\" -Install -NoUpdate -InstallDir \"" + installDir + "\"";
             if (shortcutDir != null) a += " -ShortcutDir \"" + shortcutDir + "\"";
             string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
@@ -143,6 +161,30 @@ static class StartVRSetup
         }
         catch (Exception ex) { log += "\r\n" + ex; return false; }
         finally { try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { } }
+    }
+
+    static byte[] ReadResource(string name)
+    {
+        using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
+        {
+            if (s == null) return null;
+            MemoryStream m = new MemoryStream(); s.CopyTo(m); return m.ToArray();
+        }
+    }
+
+    // Writes the ready-made app as <install>\Start VR.exe. An open (running) copy can't be
+    // overwritten but can be renamed: it is moved aside and removed by the next install.
+    static string PutApp(byte[] app)
+    {
+        Directory.CreateDirectory(installDir);
+        string exe = Path.Combine(installDir, "Start VR.exe");
+        if (File.Exists(exe))
+        {
+            try { File.Delete(exe); }
+            catch { File.Move(exe, exe + ".old-" + DateTime.Now.Ticks); }
+        }
+        File.WriteAllBytes(exe, app);
+        return exe;
     }
 
     static void Extract(string dest)

@@ -68,12 +68,14 @@ param(
     [switch]$NoUpdate,              # internal: skip the automatic update check
     [string[]]$Fix = @(),           # fix ids to apply (see above); "a,b" also works
     [switch]$FixOnly,               # apply -Fix and exit without starting VR
+    [int]$WaitForPid = 0,           # internal (-Uninstall): wait until the Start VR app that asked has closed
+    [switch]$ShowDone,              # internal (-Uninstall): show a "removed" message at the end
     [int]$HubWaitSeconds = 15,
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'StartVR'),  # advanced
     [string[]]$ShortcutDir = @()    # advanced: default is Desktop + Start Menu
 )
 
-$StartVRVersion = '1.3.0'          # bump on every change; see CHANGELOG.md
+$StartVRVersion = '1.4.0'          # bump on every change; see CHANGELOG.md
 
 # ------------------------------------------------------------------
 # Settings. The defaults work on any PC. For a PC that needs something
@@ -121,8 +123,10 @@ $script:CalKeyReg  = 'HKCU\Software\OpenVR-SpaceCalibrator'
 $script:CalDir     = Join-Path $InstallDir 'calibration-backups'
 $script:StateFile  = Join-Path $InstallDir 'original-settings.json'
 $script:KitFiles   = 'Start-VR.ps1', 'README.txt', 'Debug-VR.ps1', 'debug\TrackingProbe.cs', 'debug\debug-view.html',
-                     'Update-StartVR.ps1', 'update-source.txt', 'update-key.xml', 'launcher\StartVRApp.cs'
-# The one .exe: the Start VR app, compiled on each PC from launcher\StartVRApp.cs + debug\TrackingProbe.cs
+                     'Update-StartVR.ps1', 'update-source.txt', 'update-key.xml', 'launcher\StartVRApp.cs', 'launcher\app-release.txt'
+# The one .exe: the Start VR app. Normally the publisher's ready-made file (the same on every PC;
+# its SHA-256 is pinned in launcher\app-release.txt inside the signed zip). Only if that is not
+# available it is compiled on this PC from launcher\StartVRApp.cs + debug\TrackingProbe.cs.
 $script:LauncherNames = 'Start VR'
 # Files of older versions (v1.0/1.1 .bat files, v1.2 launchers) - removed on install/update
 $script:OldKitFiles = 'Start VR.bat', 'Restart VR.bat', 'Check VR Setup.bat', 'Install Start VR.bat', 'Uninstall Start VR.bat',
@@ -768,9 +772,52 @@ function Get-UninstallKey {
     return "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$name"
 }
 
-# Compiles the Start VR app ON THIS PC (launcher\StartVRApp.cs + debug\TrackingProbe.cs)
-# into "Start VR.exe" (no downloaded .exe, so no Windows warning; updates rebuild it).
-# Returns $true if built. $iconExe = an exe whose icon the app gets (SteamVR's).
+# ---- the Start VR app (Start VR.exe) ----
+# The publisher's pinned app file: launcher\app-release.txt = "file=<name>" + "sha256=<hex>".
+function Get-AppPin([string]$dir) {
+    $f = Join-Path $dir 'launcher\app-release.txt'
+    if (-not (Test-Path $f)) { return $null }
+    $h = @{}
+    foreach ($l in [IO.File]::ReadAllLines($f)) { if ($l -match '^\s*(file|sha256)\s*=\s*(\S+)\s*$') { $h[$Matches[1]] = $Matches[2] } }
+    if ($h['file'] -notmatch '^[A-Za-z0-9._-]+\.exe$' -or $h['sha256'] -notmatch '^[0-9a-fA-F]{64}$') { return $null }
+    return [pscustomobject]@{ File = $h['file']; Sha256 = $h['sha256'].ToLowerInvariant() }
+}
+function Get-FileSha256([string]$p) {
+    if (-not $p -or -not (Test-Path -LiteralPath $p)) { return '' }
+    return (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+# Puts $src in place as "Start VR.exe". A running copy can't be overwritten but can be renamed,
+# so it is moved aside (Start VR.exe.old-<ticks>, removed next time).
+function Set-AppExe([string]$src) {
+    $dst = Join-Path $InstallDir 'Start VR.exe'
+    if (Test-Path $dst) {
+        try { Remove-Item $dst -Force -ErrorAction Stop }
+        catch { Rename-Item $dst ('Start VR.exe.old-{0}' -f [DateTime]::Now.Ticks) -ErrorAction Stop }
+    }
+    Copy-Item $src $dst -Force
+    Get-ChildItem $InstallDir -Filter '*.exe.old-*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+}
+# Installs the app: the publisher's ready-made file if it is here and matches the pinned SHA-256
+# (StartVR.exe and the updater put it in <kit>\launcher\StartVR-App.exe), otherwise builds it on
+# this PC. Returns 'ready-made', 'built' or $null.
+function Install-App([string]$iconExe = '') {
+    $pin = Get-AppPin $InstallDir
+    if ($pin) {
+        if ((Get-FileSha256 (Join-Path $InstallDir 'Start VR.exe')) -eq $pin.Sha256) { return 'ready-made' }
+        foreach ($cand in (Join-Path $PSScriptRoot 'launcher\StartVR-App.exe'), (Join-Path $PSScriptRoot $pin.File)) {
+            if (-not (Test-Path $cand)) { continue }
+            if ((Get-FileSha256 $cand) -ne $pin.Sha256) { Write-Log 'WARN' "$cand does not match the checksum in app-release.txt - not used."; continue }
+            try { Set-AppExe $cand; return 'ready-made' } catch { Write-Log 'WARN' "Could not put the app in place: $($_.Exception.Message)" }
+        }
+        Write-Log 'INFO' 'The ready-made Start VR app is not here - building it on this PC for now (Update-StartVR.ps1 fetches the ready-made one).'
+    }
+    if (Build-Launchers $iconExe) { return 'built' }
+    return $null
+}
+
+# FALLBACK: compiles the Start VR app ON THIS PC (launcher\StartVRApp.cs + debug\TrackingProbe.cs)
+# into "Start VR.exe". Used only when the publisher's ready-made app isn't available (e.g. installed
+# from a copy of the repository). Returns $true if built. $iconExe = an exe whose icon the app gets.
 function Build-Launchers([string]$iconExe = '') {
     $src = Join-Path $InstallDir 'launcher\StartVRApp.cs'
     $probe = Join-Path $InstallDir 'debug\TrackingProbe.cs'
@@ -788,7 +835,8 @@ function Build-Launchers([string]$iconExe = '') {
         $cp.CompilerOptions = '/target:winexe /optimize+'
         if (Test-Path $ico) { $cp.CompilerOptions += " /win32icon:`"$ico`"" }
         foreach ($ref in 'System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll') { [void]$cp.ReferencedAssemblies.Add($ref) }
-        $r = (New-Object Microsoft.CSharp.CSharpCodeProvider).CompileAssemblyFromSource($cp, [string[]]@([IO.File]::ReadAllText($src), [IO.File]::ReadAllText($probe)))
+        $info = "[assembly: System.Reflection.AssemblyVersion(`"$StartVRVersion`")]`n[assembly: System.Reflection.AssemblyCompany(`"Start VR`")]`n"
+        $r = (New-Object Microsoft.CSharp.CSharpCodeProvider).CompileAssemblyFromSource($cp, [string[]]@([IO.File]::ReadAllText($src), [IO.File]::ReadAllText($probe), $info))
         if ($r.Errors.HasErrors -or -not (Test-Path $tmp)) { Write-Log 'WARN' ('Launcher build failed: ' + (($r.Errors | ForEach-Object { $_.ErrorText }) -join '; ')); return $false }
         $ok = $true
         foreach ($n in $script:LauncherNames) {
@@ -816,6 +864,9 @@ function Install-StartVR($S) {
             New-Item -ItemType Directory -Path (Split-Path $dst) -Force | Out-Null
             Copy-Item $src -Destination $dst -Force
         }
+        # no pin in this kit (e.g. a copy of the repository): don't keep an older release's pin
+        $pinHere = Join-Path $InstallDir 'launcher\app-release.txt'
+        if (-not (Test-Path (Join-Path $PSScriptRoot 'launcher\app-release.txt')) -and (Test-Path $pinHere)) { Remove-Item $pinHere -ErrorAction SilentlyContinue }
     }
     foreach ($f in $script:KitFiles) { $p = Join-Path $InstallDir $f; if (Test-Path $p) { Unblock-File $p -ErrorAction SilentlyContinue } }
     foreach ($f in $script:OldKitFiles) { $p = Join-Path $InstallDir $f; if (Test-Path $p) { Remove-Item $p -ErrorAction SilentlyContinue } }   # files of older versions
@@ -824,8 +875,11 @@ function Install-StartVR($S) {
     foreach ($cand in (Join-Path $S.SteamVR 'bin\win64\vrmonitor.exe'), (Join-Path $S.SteamVR 'bin\win32\vrmonitor.exe')) {
         if (Test-Path $cand) { $icon = $cand; break }
     }
-    $exes = Build-Launchers $icon
-    if (-not $exes) { Info 'Could not build the Start VR app on this PC - the icon starts the script directly instead.' }
+    $exes = Install-App $icon
+    if ($exes -eq 'ready-made') { Ok 'Start VR app installed' }
+    elseif ($exes -eq 'built') { Info 'Start VR app was built on this PC (the ready-made one is fetched by the next update check).' }
+    else { Info 'Could not set up the Start VR app on this PC - the icon starts the script directly instead.' }
+    $appIcon = Join-Path $InstallDir 'Start VR.exe'
 
     $made = @()
     foreach ($folder in Get-ShortcutFolders) {
@@ -849,7 +903,7 @@ function Install-StartVR($S) {
             }
             $lnk.WorkingDirectory = $InstallDir
             $lnk.Description      = $sc.D
-            if ($icon) { $lnk.IconLocation = "$icon,0" }
+            if ($exes -and (Test-Path $appIcon)) { $lnk.IconLocation = "$appIcon,0" } elseif ($icon) { $lnk.IconLocation = "$icon,0" }
             $lnk.Save()
             $made += $path
         }
@@ -863,7 +917,7 @@ function Install-StartVR($S) {
             if (-not (Test-Path $key)) { New-Item -Path $key | Out-Null }
             $vals = @{ DisplayName = 'Start VR'; DisplayVersion = $StartVRVersion; Publisher = 'Start VR'; InstallLocation = $InstallDir;
                        UninstallString = "`"$uninst`" /uninstall"; Comments = 'One-click SteamVR launcher for VIVE Focus Vision + Index controllers' }
-            if ($icon) { $vals.DisplayIcon = "$icon,0" }
+            $vals.DisplayIcon = "$uninst,0"
             foreach ($k in $vals.Keys) { Set-ItemProperty -Path $key -Name $k -Value $vals[$k] }
             Set-ItemProperty -Path $key -Name NoModify -Value 1 -Type DWord
             Set-ItemProperty -Path $key -Name NoRepair -Value 1 -Type DWord
@@ -874,7 +928,12 @@ function Install-StartVR($S) {
 }
 
 function Uninstall-StartVR {
+    # The Start VR app that asked for this (Settings > Apps) closes itself first, so its file can be removed.
+    if ($WaitForPid) { try { [void](Get-Process -Id $WaitForPid -ErrorAction Stop).WaitForExit(60000) } catch { } }
     Stop-Watchdog
+    # Any other open Start VR window of THIS install (identified by full path): polite close, then stop.
+    $app = Join-Path $InstallDir 'Start VR.exe'
+    Stop-Processes @(Get-Process -Name 'Start VR' -ErrorAction SilentlyContinue | Where-Object { (Get-ProcPath $_) -ieq $app })
     $st = Get-State
 
     # OpenXR runtime: put back the original, but only if it is still what we set.
@@ -921,9 +980,17 @@ function Uninstall-StartVR {
         if ((Test-Path $dir) -and -not (Get-ChildItem $dir -Force)) { Remove-Item $dir -ErrorAction SilentlyContinue }   # only if empty
     }
     if (Test-Path $script:StateFile) { Remove-Item $script:StateFile -ErrorAction SilentlyContinue }
-    Ok 'Start VR removed.'
+    $left = Test-Path (Join-Path $InstallDir 'Start-VR.ps1')
+    if ($left) { Bad 'Some Start VR files could not be removed (in use?). Close Start VR and uninstall again.' } else { Ok 'Start VR removed.' }
     Info "Kept (your data): calibration backups, SteamVR settings backups, debug reports, update backups and logs in $InstallDir"
     Info 'Kept: SteamVR settings as they are now. The untouched original is Steam\config\steamvr.vrsettings.startvr-original'
+    if ($ShowDone) {
+        try {
+            Add-Type -AssemblyName System.Windows.Forms
+            $msg = if ($left) { 'Start VR could not be removed completely. Close Start VR, then try again from Settings > Apps.' } else { "Start VR was removed.`n`nYour calibration backups, tracking reports and logs were kept." }
+            [void][Windows.Forms.MessageBox]::Show($msg, 'Uninstall Start VR', 'OK', $(if ($left) { 'Warning' } else { 'Information' }))
+        } catch { }
+    }
 }
 # ==================================================================
 # Main

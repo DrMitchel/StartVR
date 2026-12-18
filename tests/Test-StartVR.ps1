@@ -55,7 +55,7 @@ try {
         Check "$($ps.Name) parses without errors" ($e2.Count -eq 0)
     }
     $kit = 'Start-VR.ps1', 'README.txt', 'Debug-VR.ps1', 'debug\TrackingProbe.cs', 'debug\debug-view.html', 'Update-StartVR.ps1',
-           'update-source.txt', 'launcher\StartVRApp.cs', 'tools\Publish-Update.ps1', 'tools\Setup.cs'
+           'update-source.txt', 'launcher\StartVRApp.cs', 'tools\Publish-Update.ps1', 'tools\Setup.cs', 'tools\app.ico'
     $missing = @($kit | Where-Object { -not (Test-Path (Join-Path $kitDir $_)) })
     Check 'All kit files present' ($missing.Count -eq 0)
     $missing | ForEach-Object { Write-Host "        missing: $_" -ForegroundColor Red }
@@ -403,6 +403,19 @@ try {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $publish -Output $out1 -KeyDir $keys -SkipTests *> $null
     $m1 = Get-ChildItem $out1 -Filter 'latest.json' -ErrorAction SilentlyContinue
     Check 'publisher builds a signed zip + latest.json' ($m1 -and @(Get-ChildItem $out1 -Filter 'StartVR-v*.zip').Count -eq 1)
+    $app1 = Get-ChildItem $out1 -Filter 'StartVR-App-v*.exe' | Select-Object -First 1
+    $pinText = ''
+    if ($app1) {
+        Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+        $za = [IO.Compression.ZipFile]::OpenRead((Get-ChildItem $out1 -Filter 'StartVR-v*.zip').FullName)
+        try {
+            $pe = $za.GetEntry('StartVR/launcher/app-release.txt'); if ($pe) { $rd = New-Object IO.StreamReader($pe.Open()); $pinText = $rd.ReadToEnd(); $rd.Dispose() }
+            $exeInZip = @($za.Entries | Where-Object { $_.FullName -match '\.exe$' }).Count
+        } finally { $za.Dispose() }
+    }
+    Check 'publisher builds the app ONCE and pins its SHA-256 inside the signed zip (no .exe in the zip)' ($app1 -and $exeInZip -eq 0 -and
+        $pinText -match "(?m)^file=$([regex]::Escape($app1.Name))\s*$" -and $pinText -match "(?m)^sha256=$(Get-FileSha256 $app1.FullName)\s*$")
+    Check 'the app has its own icon and version info' ($app1 -and [Diagnostics.FileVersionInfo]::GetVersionInfo($app1.FullName).CompanyName -eq 'Start VR')
 
     function Set-PubVersion([string]$v) {
         $f = Join-Path $pub 'Start-VR.ps1'
@@ -426,6 +439,8 @@ try {
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $x1 'StartVR\Start-VR.ps1') -Install -InstallDir $inst2 -ShortcutDir $sc2 *> $null
         $v0 = Get-InstVersion
         Check 'installed from the published zip (icon, app, update key)' ($v0 -and (Test-Path (Join-Path $sc2 'Start VR.lnk')) -and (Test-Path (Join-Path $inst2 'Start VR.exe')) -and (Test-Path (Join-Path $inst2 'update-key.xml')) -and (Test-Path (Join-Path $inst2 'debug\TrackingProbe.cs')))
+        $pin0 = Get-AppPin $inst2
+        Check 'zip without the ready-made app next to it: the app is built on the PC instead (fallback)' ($pin0 -and (Get-FileSha256 (Join-Path $inst2 'Start VR.exe')) -ne $pin0.Sha256)
         Set-Content (Join-Path $inst2 'StartVR.local.ps1') '# my local settings'
         Set-Content (Join-Path $inst2 'Start VR.bat') '@echo old v1.1 launcher'
         Copy-Item "$env:SystemRoot\System32\PING.EXE" (Join-Path $inst2 'Debug VR.exe')      # a v1.2 launcher
@@ -443,10 +458,25 @@ try {
         Check 'update kept StartVR.local.ps1' (([IO.File]::ReadAllText((Join-Path $inst2 'StartVR.local.ps1'))).Trim() -eq '# my local settings')
         Check 'update removed our old .bat launcher but nothing else' (-not (Test-Path (Join-Path $inst2 'Start VR.bat')) -and (Test-Path (Join-Path $inst2 'someone-elses.bat')))
         Check 'update rebuilt the app and removed old launchers' ((Test-Path (Join-Path $inst2 'Start VR.exe')) -and -not (Test-Path (Join-Path $inst2 'Debug VR.exe')))
+        $pin1 = Get-AppPin $inst2
+        Check 'update installed the ready-made app (exactly the pinned file)' ($pin1 -and $pin1.File -eq 'StartVR-App-v9.0.1.exe' -and (Get-FileSha256 (Join-Path $inst2 'Start VR.exe')) -eq $pin1.Sha256)
         Check 'update backed up the previous version' (@(Get-ChildItem (Join-Path $inst2 'update-backups') -Directory).Count -eq 1)
         Check 'update staging cleaned up' (-not (Test-Path (Join-Path $inst2 'update-staging')))
         $r = Invoke-Update @()
         Check 'second run: up to date' ($r.Code -eq 0 -and $r.Text -match 'Up to date')
+
+        # an app that isn't the ready-made one (e.g. built by an older updater) is replaced when up to date ...
+        Copy-Item "$env:SystemRoot\System32\PING.EXE" (Join-Path $inst2 'Start VR.exe') -Force
+        $r = Invoke-Update @()
+        Check 'up-to-date check puts the ready-made app back' ($r.Code -eq 0 -and (Get-FileSha256 (Join-Path $inst2 'Start VR.exe')) -eq $pin1.Sha256)
+        # ... but never with a file that doesn't match the pinned checksum
+        $srcApp = Join-Path $srcDir $pin1.File; $goodApp = [IO.File]::ReadAllBytes($srcApp)
+        $badApp = [byte[]]$goodApp.Clone(); $badApp[$badApp.Length - 100] = $badApp[$badApp.Length - 100] -bxor 0xFF; [IO.File]::WriteAllBytes($srcApp, $badApp)
+        Copy-Item "$env:SystemRoot\System32\PING.EXE" (Join-Path $inst2 'Start VR.exe') -Force
+        $r = Invoke-Update @()
+        Check 'an app file that does not match the pinned checksum is refused' ((Get-FileSha256 (Join-Path $inst2 'Start VR.exe')) -eq (Get-FileSha256 "$env:SystemRoot\System32\PING.EXE"))
+        [IO.File]::WriteAllBytes($srcApp, $goodApp)
+        $r = Invoke-Update @()
 
         # tampering
         $mPath = Join-Path $srcDir 'latest.json'
@@ -497,11 +527,18 @@ try {
             $sp = Start-Process $setup -ArgumentList "/quiet /nolaunch /installdir `"$inst3`" /shortcutdir `"$sc3`"" -Wait -PassThru
             Check 'StartVR.exe installs everything (scripts, app, icon, setup log)' ($sp.ExitCode -eq 0 -and (Test-Path (Join-Path $inst3 'Start-VR.ps1')) -and
                 (Test-Path (Join-Path $inst3 'Start VR.exe')) -and (Test-Path (Join-Path $sc3 'Start VR.lnk')) -and @(Get-ChildItem (Join-Path $inst3 'logs') -Filter 'setup-*.log').Count -eq 1)
+            $pin3 = Get-AppPin $inst3
+            Check 'StartVR.exe installs the ready-made app (the same file on every PC)' ($pin3 -and (Get-FileSha256 (Join-Path $inst3 'Start VR.exe')) -eq $pin3.Sha256 -and
+                (Get-FileSha256 (Join-Path $inst3 'Start VR.exe')) -eq (Get-FileSha256 $app1.FullName))
+            $slog = Get-Content (Get-ChildItem (Join-Path $inst3 'logs') -Filter 'setup-*.log' | Select-Object -First 1).FullName -Raw
+            Check 'the install ran through the app (StartVR.exe starts no PowerShell itself)' ($slog -match 'Start VR app installed')
             $sp = Start-Process $setup -ArgumentList "/quiet /nolaunch /installdir `"$inst3`" /shortcutdir `"$sc3`"" -Wait -PassThru
             Check 'running StartVR.exe again just opens the app (no reinstall)' ($sp.ExitCode -eq 0 -and @(Get-ChildItem (Join-Path $inst3 'logs') -Filter 'setup-*.log').Count -eq 1)
             $up = Start-Process (Join-Path $inst3 'Start VR.exe') -ArgumentList "/uninstall /quiet /shortcutdir `"$sc3`"" -Wait -PassThru
-            Start-Sleep -Seconds 4
-            Check 'uninstall from Settings > Apps removes everything incl. the app' ($up.ExitCode -eq 0 -and -not (Test-Path (Join-Path $inst3 'Start-VR.ps1')) -and @(Get-ChildItem $inst3 -Filter '*.exe').Count -eq 0 -and @(Get-ChildItem $sc3).Count -eq 0)
+            $deadline = (Get-Date).AddSeconds(45)
+            while ((Get-Date) -lt $deadline -and ((Test-Path (Join-Path $inst3 'Start-VR.ps1')) -or (Test-Path (Join-Path $inst3 'Start VR.exe')))) { Start-Sleep -Milliseconds 500 }
+            Check 'uninstall from Settings > Apps removes everything incl. the app (no self-delete trick)' ($up.ExitCode -eq 0 -and -not (Test-Path (Join-Path $inst3 'Start-VR.ps1')) -and @(Get-ChildItem $inst3 -Filter '*.exe').Count -eq 0 -and @(Get-ChildItem $sc3).Count -eq 0)
+            Check 'the app has no self-delete trick any more' (-not ([IO.File]::ReadAllText((Join-Path $kitDir 'launcher\StartVRApp.cs')) -match 'cmd\.exe|ping 127'))
         }
 
         # a PC with a different trusted key refuses releases signed by another key

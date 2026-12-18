@@ -16,10 +16,17 @@
     Every release:
       1. Change the kit, bump $StartVRVersion in Start-VR.ps1, add a CHANGELOG entry.
       2. Publish-Update.ps1 -Output <folder> -Notes "what changed"
-           Runs the self-tests, builds StartVR-vX.Y.Z.zip + latest.json in <folder>.
-         Then copy both files to the update source (network share), or:
+           Runs the self-tests, builds in <folder>:
+             StartVR-App-vX.Y.Z.exe  the Start VR app, built ONCE here, so every PC runs the exact
+                                     same file (antivirus can recognise it; report it to Microsoft
+                                     as a false positive once if Defender ever flags it)
+             StartVR-vX.Y.Z.zip      the kit (text files only) + launcher/app-release.txt, which
+                                     pins the app's SHA-256 (so the app is covered by the signature)
+             latest.json             signed manifest
+             StartVR.exe             the one file to give a PC (kit + app inside)
+         Then copy the zip, the app and latest.json to the update source (network share), or:
          Publish-Update.ps1 -Output <folder> -GitHubRepo OWNER/REPO -Notes "..."
-           also creates GitHub release vX.Y.Z with both files (needs gh, logged in).
+           also creates GitHub release vX.Y.Z with all four files (needs gh, logged in).
 #>
 [CmdletBinding()]
 param(
@@ -42,6 +49,18 @@ $Utf8 = New-Object Text.UTF8Encoding $false
 function Get-SignedText($m) { return "StartVR-update`n$($m.version)`n$($m.file)`n$($m.sha256)".ToLowerInvariant() }   # keep in sync with Update-StartVR.ps1
 
 function New-Rsa { $r = New-Object Security.Cryptography.RSACryptoServiceProvider 3072; $r.PersistKeyInCsp = $false; return $r }
+
+# Compiles C# sources into a Windows exe (.NET Framework compiler, C# 5).
+function New-Exe([string]$out, [string[]]$sources, [string[]]$refs, [string]$options) {
+    if (Test-Path $out) { Remove-Item $out }
+    $cp = New-Object CodeDom.Compiler.CompilerParameters
+    $cp.GenerateExecutable = $true
+    $cp.OutputAssembly = $out
+    $cp.CompilerOptions = "/target:winexe /optimize+ $options"
+    foreach ($ref in $refs) { [void]$cp.ReferencedAssemblies.Add($ref) }
+    $res = (New-Object Microsoft.CSharp.CSharpCodeProvider).CompileAssemblyFromSource($cp, $sources)
+    if ($res.Errors.HasErrors -or -not (Test-Path $out)) { throw ("Building $(Split-Path $out -Leaf) failed: " + (($res.Errors | ForEach-Object { $_.ToString() }) -join '; ')) }
+}
 
 if ($InitKey) {
     if ((Test-Path $PrivateKey) -and -not $ForceNewKey) {
@@ -99,7 +118,7 @@ if (-not $SkipTests) {
 # Every kit file must be pure ASCII (PS 5.1) and .bat files CRLF.
 $files = Get-ChildItem $Kit -Recurse -File | Where-Object {
     $rel = $_.FullName.Substring($Kit.Length + 1)
-    $rel -notmatch '^(StartVR\.local\.ps1|update-staging\\|update-backups\\|\.git\\)' -and $_.Extension -match '^\.(ps1|bat|txt|md|cs|html|xml|json)$'
+    $rel -notmatch '^(StartVR\.local\.ps1|update-staging\\|update-backups\\|\.git\\|launcher\\app-release\.txt$)' -and $_.Extension -match '^\.(ps1|bat|txt|md|cs|html|xml|json)$'
 }
 foreach ($f in $files) {
     $b = [IO.File]::ReadAllBytes($f.FullName)
@@ -108,6 +127,22 @@ foreach ($f in $files) {
 }
 
 New-Item -ItemType Directory -Path $Output -Force | Out-Null
+
+# ---- the Start VR app: built once, here. Every PC gets this exact file. ----
+$ico = Join-Path $Kit 'tools\app.ico'
+$icoOpt = if (Test-Path $ico) { "/win32icon:`"$ico`"" } else { '' }
+$appName = "StartVR-App-v$version.exe"
+$appPath = Join-Path $Output $appName
+$info = "using System.Reflection;`n[assembly: AssemblyCompany(`"Start VR`")]`n[assembly: AssemblyDescription(`"Starts and troubleshoots a SteamVR setup (VIVE Focus Vision + Index controllers)`")]`n" +
+        "[assembly: AssemblyCopyright(`"Start VR`")]`n[assembly: AssemblyVersion(`"$version`")]`n[assembly: AssemblyFileVersion(`"$version`")]`n"
+New-Exe $appPath @([IO.File]::ReadAllText((Join-Path $Kit 'launcher\StartVRApp.cs')), [IO.File]::ReadAllText((Join-Path $Kit 'debug\TrackingProbe.cs')), $info) `
+        @('System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll') $icoOpt
+$appSha = ((Get-FileHash $appPath -Algorithm SHA256).Hash).ToLowerInvariant()
+$pin = "# The ready-made Start VR app of this release (made by tools\Publish-Update.ps1).`r`n" +
+       "# Install and Update only use an app file with exactly this SHA-256; this file is inside the signed zip.`r`n" +
+       "file=$appName`r`nsha256=$appSha`r`n"
+Write-Host "Built $appPath" -ForegroundColor Green
+
 $zipName = "StartVR-v$version.zip"
 $zipPath = Join-Path $Output $zipName
 if (Test-Path $zipPath) { Remove-Item $zipPath }
@@ -118,34 +153,30 @@ try {
         $entry = 'StartVR/' + ($f.FullName.Substring($Kit.Length + 1) -replace '\\', '/')    # forward slashes
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $f.FullName, $entry)
     }
+    $e = $zip.CreateEntry('StartVR/launcher/app-release.txt')
+    $w = New-Object IO.StreamWriter($e.Open(), [Text.Encoding]::ASCII); $w.Write($pin); $w.Dispose()
 } finally { $zip.Dispose() }
 
 $sha = ((Get-FileHash $zipPath -Algorithm SHA256).Hash).ToLowerInvariant()
 $m = [ordered]@{ product = 'StartVR'; version = $version; file = $zipName; sha256 = $sha; size = (Get-Item $zipPath).Length;
-                 notes = $Notes; published = (Get-Date).ToString('yyyy-MM-dd HH:mm') ; signature = '' }
+                 app = $appName; notes = $Notes; published = (Get-Date).ToString('yyyy-MM-dd HH:mm') ; signature = '' }   # app: its SHA-256 is pinned inside the zip
 $m.signature = [Convert]::ToBase64String($rsa.SignData([Text.Encoding]::UTF8.GetBytes((Get-SignedText ([pscustomobject]$m))), 'SHA256'))
 $rsa.Clear()
 [IO.File]::WriteAllText((Join-Path $Output 'latest.json'), ($m | ConvertTo-Json), $Utf8)
 Write-Host "Built $zipPath ($($files.Count) files) and latest.json (v$version, signed)" -ForegroundColor Green
 
-# ---- StartVR.exe: the one file to give a PC (the release zip embedded; installs, then opens the app) ----
+# ---- StartVR.exe: the one file to give a PC (the release zip + the app embedded; installs, then opens the app) ----
 $setupPath = Join-Path $Output 'StartVR.exe'
-if (Test-Path $setupPath) { Remove-Item $setupPath }
-$src = [IO.File]::ReadAllText((Join-Path $Kit 'tools\Setup.cs')).Replace('__VERSION__', $version)
-$cp = New-Object CodeDom.Compiler.CompilerParameters
-$cp.GenerateExecutable = $true
-$cp.OutputAssembly = $setupPath
-$cp.CompilerOptions = "/target:winexe /optimize+ /resource:`"$zipPath`",kit.zip"
-foreach ($ref in 'System.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.IO.Compression.dll') { [void]$cp.ReferencedAssemblies.Add($ref) }
-$res = (New-Object Microsoft.CSharp.CSharpCodeProvider).CompileAssemblyFromSource($cp, $src)
-if ($res.Errors.HasErrors -or -not (Test-Path $setupPath)) { throw ('Building StartVR.exe failed: ' + (($res.Errors | ForEach-Object { $_.ToString() }) -join '; ')) }
+New-Exe $setupPath @([IO.File]::ReadAllText((Join-Path $Kit 'tools\Setup.cs')).Replace('__VERSION__', $version)) `
+        @('System.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.IO.Compression.dll') `
+        "/resource:`"$zipPath`",kit.zip /resource:`"$appPath`",app.exe $icoOpt"
 Write-Host "Built $setupPath (give this ONE file to a PC)" -ForegroundColor Green
 if ($GitHubRepo) {
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw 'GitHub CLI (gh) not found.' }
     $n = if ($Notes) { $Notes } else { "Start VR v$version" }
-    & gh release create "v$version" $zipPath (Join-Path $Output 'latest.json') $setupPath --repo $GitHubRepo --title "Start VR v$version" --notes $n
+    & gh release create "v$version" $zipPath (Join-Path $Output 'latest.json') $appPath $setupPath --repo $GitHubRepo --title "Start VR v$version" --notes $n
     if ($LASTEXITCODE -ne 0) { throw 'gh release create failed.' }
     Write-Host "Published GitHub release v$version on $GitHubRepo" -ForegroundColor Green
 } else {
-    Write-Host 'Now copy latest.json and the zip to the update source (and give StartVR.exe to new PCs).' -ForegroundColor Cyan
+    Write-Host "Now copy latest.json, the zip and $appName to the update source (and give StartVR.exe to new PCs)." -ForegroundColor Cyan
 }

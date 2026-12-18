@@ -5,7 +5,14 @@
     $UpdateSource in StartVR.local.ps1). Either
       - a web address, e.g. https://github.com/OWNER/REPO/releases/latest/download
       - a folder / network share, e.g. \\SERVER\Share\StartVR
-    That place holds latest.json + StartVR-vX.Y.Z.zip, made by tools\Publish-Update.ps1.
+    That place holds latest.json + StartVR-vX.Y.Z.zip + StartVR-App-vX.Y.Z.exe, made by
+    tools\Publish-Update.ps1.
+
+    The app (Start VR.exe) is the publisher's ready-made file, the same on every PC. The zip
+    only holds text files; its launcher\app-release.txt pins the app's SHA-256, so the app is
+    covered by the signature too. An app file with any other checksum is never used. If the
+    app can't be fetched, Install builds it on this PC and the next check fetches it
+    ("Up to date" also puts the ready-made app in place if the installed one isn't it).
 
     SAFETY
       - Only installs an update whose latest.json is signed with the publisher's
@@ -127,7 +134,7 @@ function Backup-CurrentKit([string]$label) {
     Get-Backups | Select-Object -Skip ($BackupsToKeep - 1) | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Path $dest -Force | Out-Null
     $n = 0
-    foreach ($f in $script:KitFiles) {
+    foreach ($f in @($script:KitFiles) + 'Start VR.exe') {
         $src = Join-Path $InstallDir $f
         if (-not (Test-Path $src)) { continue }
         $to = Join-Path $dest $f
@@ -142,8 +149,30 @@ function Restore-Kit([string]$backupPath) {
         $rel = $file.FullName.Substring($backupPath.Length).TrimStart('\')
         $to = Join-Path $InstallDir $rel
         New-Item -ItemType Directory -Path (Split-Path $to) -Force | Out-Null
-        Copy-Item $file.FullName $to -Force
+        if ($rel -ieq 'Start VR.exe') { Set-AppExe $file.FullName } else { Copy-Item $file.FullName $to -Force }   # the app may be running
     }
+}
+
+# Downloads the pinned ready-made app; returns its bytes, or throws.
+function Get-PinnedApp($pin) {
+    $bytes = Get-SourceBytes $src $pin.File 20MB
+    if ((Get-Sha256Hex $bytes) -ne $pin.Sha256) { throw "$($pin.File) does not match the checksum in the signed update - not used" }
+    return , $bytes
+}
+
+# Installed kit is current, but the app isn't the ready-made one (e.g. updated by an older
+# updater, or the download failed last time): fetch it now.
+function Repair-App {
+    $pin = Get-AppPin $InstallDir
+    if (-not $pin -or (Get-FileSha256 (Join-Path $InstallDir 'Start VR.exe')) -eq $pin.Sha256) { return }
+    Start-UpdateLog
+    $tmp = Join-Path $InstallDir 'launcher\StartVR-App.download'
+    try {
+        [IO.File]::WriteAllBytes($tmp, (Get-PinnedApp $pin))
+        Set-AppExe $tmp
+        Say 'Installed the ready-made Start VR app.' 'Green'
+    } catch { Say "Could not get the ready-made Start VR app: $($_.Exception.Message)" 'Yellow' }
+    finally { Remove-Item $tmp -ErrorAction SilentlyContinue }
 }
 
 # Unpacks the zip into $dest after checking every entry. Returns the kit folder.
@@ -221,6 +250,7 @@ if (-not $ok -or -not (Test-ManifestSignature $m $keyFile)) {
 $newVer = [version]$m.version
 if ($newVer -le $current -and -not $Force) {
     Say "Up to date (v$current)." 'Green'
+    if (-not $CheckOnly -and -not (Get-VRServer)) { Repair-App }
     exit 0
 }
 Say "Update available: v$current -> v$newVer" 'Cyan'
@@ -243,6 +273,11 @@ try {
     if ((Get-KitVersion (Join-Path $kit 'Start-VR.ps1')) -ne $newVer) { throw 'Version inside the update does not match latest.json - refused.' }
     Test-KitScripts $kit
     Say 'Download verified (signature + checksum + contents).'
+    $pin = Get-AppPin $kit
+    if ($pin) {
+        try { [IO.File]::WriteAllBytes((Join-Path $kit 'launcher\StartVR-App.exe'), (Get-PinnedApp $pin)); Say 'Ready-made Start VR app downloaded and verified.' }
+        catch { Say "Could not get the ready-made Start VR app ($($_.Exception.Message)) - it will be built on this PC for now." 'Yellow' }
+    }
 
     $backup = Backup-CurrentKit $current
     Say "Backed up current version to $($backup.Path)"

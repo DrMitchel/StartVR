@@ -13,6 +13,12 @@ INSTALL (once per PC)
    were sent). A small "Getting Start VR ready..." window shows for a
    moment, then the Start VR app opens.
    If Windows says "Windows protected your PC": More info > Run anyway.
+   If an antivirus says "virus detected" / "Trojan ...!ml": that is a false alarm
+   (Start VR is new and not signed, so it gets guessed at). Ask your helper - they
+   can restore it in Windows Security > Virus & threat protection > Protection
+   history, ONLY for a file that came from them or from the DrMitchel/StartVR
+   GitHub page. Every PC gets exactly the same Start VR app, so once Microsoft has
+   checked it, the warning goes away for everyone.
    - Installs to %LOCALAPPDATA%\StartVR (no admin needed)
    - Adds ONE icon, "Start VR", to the Desktop and Start Menu
    - Adds "Start VR" to Settings > Apps (that's also where you uninstall it)

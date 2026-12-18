@@ -13,13 +13,19 @@
 //                + a flashing taskbar button. It never steals focus from a game
 //                (only a SteamVR crash brings the window to the front).
 //
-// Compiled ON EACH PC by Start-VR.ps1 -Install (Build-Launchers) together with
-// debug\TrackingProbe.cs, so updates (text files only) can change it.
+// Built ONCE by tools\Publish-Update.ps1 together with debug\TrackingProbe.cs and shipped
+// as StartVR-App-vX.Y.Z.exe: every PC runs the exact same file (its SHA-256 is pinned in
+// launcher\app-release.txt inside the signed update), so antivirus can recognise it.
+// Fallback only: Start-VR.ps1 -Install compiles it on the PC (Build-Launchers).
 // All real work is done by the scripts next to it (Start-VR.ps1, Debug-VR.ps1,
 // Update-StartVR.ps1), run hidden; this file is only the user interface.
 // The tracking reader (StartVRDebug.Probe) is read-only (OpenVR "Background" app).
 //
-// Command line: /uninstall [/quiet] [/shortcutdir <dir>]   (Settings > Apps)
+// Command line: /uninstall [/quiet] [/shortcutdir <dir>]   (Settings > Apps): hands over to
+//                   Start-VR.ps1 -Uninstall -WaitForPid and exits, so this file can be removed
+//               /runinstall <kit>\Start-VR.ps1 /log <file> [/shortcutdir <dir>]   used by
+//                   StartVR.exe (tools\Setup.cs) after it put this app in place: runs the
+//                   kit's installer for this folder, writes its output to <file>, exit code
 //               /notify      started minimized by the watchdog (no focus)
 //               /demo        tracking check with pretend devices
 //               /autotest <dir>  self-test: visits every page, saves screenshots
@@ -93,6 +99,7 @@ namespace StartVRApp
         {
             Cfg.Dir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
             bool uninstall = false, quiet = false;
+            string runInstall = null, logFile = null;
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i].ToLowerInvariant();
@@ -101,8 +108,11 @@ namespace StartVRApp
                 else if (a == "/notify") Cfg.Notify = true;
                 else if (a == "/demo") Cfg.Demo = true;
                 else if (a == "/shortcutdir" && i + 1 < args.Length) Cfg.ShortcutDir = args[++i];
+                else if (a == "/runinstall" && i + 1 < args.Length) runInstall = args[++i];
+                else if (a == "/log" && i + 1 < args.Length) logFile = args[++i];
                 else if (a == "/autotest" && i + 1 < args.Length) { Cfg.AutoTest = true; Cfg.AutoTestDir = args[++i]; }
             }
+            if (runInstall != null) return RunInstall(runInstall, logFile);
             Cfg.Version = ReadVersion();
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
@@ -124,6 +134,32 @@ namespace StartVRApp
             Application.Run(new MainForm());
             GC.KeepAlive(single);
             return 0;
+        }
+
+        // StartVR.exe (Setup) put this app in place and asks it to run the kit's installer for this folder.
+        static int RunInstall(string script, string logFile)
+        {
+            StringBuilder log = new StringBuilder();
+            int code = 1;
+            try
+            {
+                string a = "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\" -Install -NoUpdate -InstallDir \"" + Cfg.Dir + "\"";
+                if (Cfg.ShortcutDir.Length > 0) a += " -ShortcutDir \"" + Cfg.ShortcutDir + "\"";
+                ProcessStartInfo psi = new ProcessStartInfo(Cfg.Ps, a);
+                psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.WorkingDirectory = Path.GetDirectoryName(script);
+                psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
+                Process p = Process.Start(psi);
+                StringBuilder err = new StringBuilder();
+                p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) lock (err) err.AppendLine(e.Data); };
+                p.BeginErrorReadLine();
+                log.Append(p.StandardOutput.ReadToEnd());
+                p.WaitForExit();
+                lock (err) log.Append(err.ToString());
+                code = p.ExitCode;
+            }
+            catch (Exception ex) { log.AppendLine("  [!!]    Could not run the installer: " + ex.Message); }
+            if (logFile != null) { try { File.WriteAllText(logFile, log.ToString()); } catch { } }
+            return code;
         }
 
         static string ReadVersion()
@@ -1497,22 +1533,20 @@ namespace StartVRApp
         {
             if (!quiet && MessageBox.Show("Remove Start VR from this PC?\n\nYour calibration backups, tracking reports and logs are kept, and SteamVR's settings are left as they are.",
                     "Uninstall Start VR", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return 1;
+            // A running .exe can't be removed, so this app hands over to the uninstall script and
+            // exits: the script waits for it to close (-WaitForPid), removes everything incl. this
+            // file, and shows the result (-ShowDone).
             string sc = Cfg.ShortcutDir.Length > 0 ? " -ShortcutDir \"" + Cfg.ShortcutDir + "\"" : "";
-            ProcessStartInfo psi = new ProcessStartInfo(Cfg.Ps, "-NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(Cfg.Dir, "Start-VR.ps1") + "\" -Uninstall -InstallDir \"" + Cfg.Dir + "\"" + sc);
-            psi.UseShellExecute = false; psi.CreateNoWindow = true;
-            int code = 1;
-            try { Process p = Process.Start(psi); p.WaitForExit(); code = p.ExitCode; } catch { }
-            if (!quiet) MessageBox.Show(code == 0 ? "Start VR was removed." : "Start VR could not be removed completely.", "Uninstall Start VR", MessageBoxButtons.OK, code == 0 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
-            if (code == 0)
+            string a = "-NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(Cfg.Dir, "Start-VR.ps1") + "\" -Uninstall -InstallDir \"" + Cfg.Dir + "\"" + sc +
+                       " -WaitForPid " + Process.GetCurrentProcess().Id + (quiet ? "" : " -ShowDone");
+            ProcessStartInfo psi = new ProcessStartInfo(Cfg.Ps, a);
+            psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.WorkingDirectory = Path.GetTempPath();
+            try { Process.Start(psi); return 0; }
+            catch (Exception ex)
             {
-                try   // this .exe can't delete itself while running: remove it a moment after it exits
-                {
-                    ProcessStartInfo del = new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 3 >nul & del /f /q \"" + Assembly.GetExecutingAssembly().Location + "\"");
-                    del.CreateNoWindow = true; del.UseShellExecute = false; Process.Start(del);
-                }
-                catch { }
+                if (!quiet) MessageBox.Show("Start VR could not be removed: " + ex.Message, "Uninstall Start VR", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return 1;
             }
-            return code;
         }
     }
 

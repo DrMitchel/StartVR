@@ -33,15 +33,16 @@ plain words, big buttons. Technical things go behind "For helpers...".
 | File | Purpose |
 |---|---|
 | `Start-VR.ps1` | The engine. Modes: default (check, fix only what `-Fix` names, launch, watchdog), `-Restart`, `-CheckOnly`, `-FixOnly -Fix <ids>`, `-Install`, `-Uninstall`, `-Watch` (internal). Fix ids: `steamvr`, `calibration`, `openxr`, `usb`, `apps`, `vivehub`, `all`, `none`. Problems print as `  [NEEDS FIX] <text>  (fix: <id>)` (the app parses this), unfixable ones as `  [!!] <text>`. |
-| `launcher/StartVRApp.cs` | **The app** (`Start VR.exe`, the only icon). `-Install` compiles it **on each PC** with `debug/TrackingProbe.cs` (`Build-Launchers`, CodeDom winexe, icon from SteamVR's vrmonitor.exe; no downloaded .exe, no SmartScreen warning). Pages: Home (status, issue cards with Fix / Fix all, Start VR, Something's wrong?, Restart VR, For helpers...), Trouble (runs `Debug-VR.ps1 -Prepare` + `Start-VR.ps1 -CheckOnly`, shows equipment + software cards), Tracking (live view in-process via the shared Probe on 48765, wizard, Finish -> `Debug-VR.ps1 -SummarizeReport`). Reads `live-issues.json` every 2 s. Args: `/notify` (start minimized, no focus), `/uninstall [/quiet] [/shortcutdir]` (Settings > Apps), `/demo`, `/autotest <dir>` (visits every page, writes `results.txt` + PNG screenshots, used by the tests - look at the PNGs after UI changes). Single instance per install dir. If the build fails the shortcut points at powershell.exe directly. |
-| `tools/Setup.cs` | `StartVR.exe`, the ONE file you give a PC (built by the publisher with the release zip embedded as resource `kit.zip`). If the installed version >= its own and `Start VR.exe` exists: just opens the app. Otherwise a small "Getting Start VR ready..." window, extracts to %TEMP%, runs `Start-VR.ps1 -Install -NoUpdate` hidden, saves `logs\setup-*.log`, opens the app (MessageBox only on failure). `/quiet /nolaunch /installdir /shortcutdir` for tests. |
+| `launcher/StartVRApp.cs` | **The app** (`Start VR.exe`, the only icon). Built ONCE by the publisher with `debug/TrackingProbe.cs` and `tools/app.ico` (`StartVR-App-vX.Y.Z.exe`): every PC runs the exact same file (see "Antivirus" below). Fallback only: `Install-App` -> `Build-Launchers` compiles it on the PC (CodeDom winexe, SteamVR's vrmonitor icon) when the ready-made file isn't available. Pages: Home (status, issue cards with Fix / Fix all, Start VR, Something's wrong?, Restart VR, For helpers...), Trouble (runs `Debug-VR.ps1 -Prepare` + `Start-VR.ps1 -CheckOnly`, shows equipment + software cards), Tracking (live view in-process via the shared Probe on 48765, wizard, Finish -> `Debug-VR.ps1 -SummarizeReport`). Reads `live-issues.json` every 2 s. Args: `/notify` (start minimized, no focus), `/uninstall [/quiet] [/shortcutdir]` (Settings > Apps; hands over to `Start-VR.ps1 -Uninstall -WaitForPid <its pid> [-ShowDone]` and exits so its file can be removed), `/runinstall <kit>\Start-VR.ps1 /log <file> [/shortcutdir]` (used by StartVR.exe), `/demo`, `/autotest <dir>` (visits every page, writes `results.txt` + PNG screenshots, used by the tests - look at the PNGs after UI changes). Single instance per install dir. If the build fails the shortcut points at powershell.exe directly. |
+| `tools/Setup.cs` | `StartVR.exe`, the ONE file you give a PC (built by the publisher with the release zip as resource `kit.zip` and the ready-made app as `app.exe`). If the installed version >= its own and `Start VR.exe` exists: just opens the app. Otherwise a small "Getting Start VR ready..." window, extracts the kit to %TEMP%, writes the app to `<install>\Start VR.exe` (a running copy is renamed aside) and runs `"Start VR.exe" /runinstall` - so this downloaded file never starts PowerShell itself - saves `logs\setup-*.log`, opens the app (MessageBox only on failure). `/quiet /nolaunch /installdir /shortcutdir` for tests. |
 | `Debug-VR.ps1` | Read-only live tracking diagnostics (see "Debug VR" below). `-Simulate`, `-NoBrowser`, `-DurationSeconds`, `-Port`. For the app: `-Prepare <file>` (line 1 = SteamVR path, line 2 = software check JSON) and `-SummarizeReport <json>` (writes the .txt, prints its path). |
 | `debug/TrackingProbe.cs` | C# (compiled at runtime by `Add-Type`): OpenVR binding, sampler, glitch analyzer, simulator, 127.0.0.1 web server. **Must stay C# 5** (PS 5.1 compiler). |
 | `debug/debug-view.html` | The live page (self-contained, no CDN; polls `/state`). |
 | `Update-StartVR.ps1` | Signed self-update (`-CheckOnly`, `-Rollback`, `-Auto` = used by Start VR, exit 10 = updated). |
 | `update-source.txt` | First non-# line = where updates come from (URL base or folder/UNC). |
 | `update-key.xml` | Publisher's RSA **public** key. No key = updates refused. |
-| `tools/Publish-Update.ps1` | Publisher only: `-InitKey`, `-SetSource`, `-Output` (build + sign), `-GitHubRepo`. Not installed. |
+| `tools/Publish-Update.ps1` | Publisher only: `-InitKey`, `-SetSource`, `-Output` (build app + zip + sign + StartVR.exe), `-GitHubRepo`. Not installed. |
+| `tools/app.ico` | The app's own icon (generated, no third-party artwork; 256 px PNG + classic 16-64 px frames). Used for the ready-made app and StartVR.exe. |
 | `README.txt` | End-user guide (install, daily use, Debug VR, updates, tracking advice, safety, uninstall). |
 | `tests/Test-StartVR.ps1` | Safe self-tests. Run after **every** change. |
 | `CHANGELOG.md` | Bump `$StartVRVersion` in `Start-VR.ps1` and add an entry for every change. |
@@ -52,8 +53,11 @@ plain words, big buttons. Technical things go behind "For helpers...".
 runtime file, add it there (sub-folder paths like `debug\x` work). `tests/`,
 `tools/`, `CLAUDE.md` and `CHANGELOG.md` are dev files and are deliberately not installed.
 **No .exe files in the kit or the update zip** (the updater only accepts text files, and
-older updaters in the field would refuse them): the app is built on each PC (an in-use exe is
-renamed to `*.exe.old-<ticks>` first), so updates can change the app too.
+older updaters in the field would refuse them). The ready-made app travels next to the zip
+(`StartVR-App-vX.Y.Z.exe`) and inside StartVR.exe; the zip's `launcher/app-release.txt` (written
+into the zip by the publisher, never on disk in the repo) pins its file name + SHA-256, so it is
+covered by the signature. `Install-App` uses it only if the hash matches (a running copy is renamed
+to `*.exe.old-<ticks>` first, see `Set-AppExe`), else builds the app on the PC.
 `-Install` also removes our old v1.0-1.2 `.bat`/`.exe` launchers and their icons (`$script:OldKitFiles`, exact names only)
 and registers `HKCU\...\Uninstall\StartVR` (Settings > Apps); a non-default `-InstallDir`
 (tests) gets its own `StartVR-<hash>` key so tests never touch the real entry.
@@ -144,9 +148,9 @@ reports `[NEEDS FIX]` (`Need`) and changes nothing.
   `/reset`, `/test`, `/stoptest`. TcpListener on `IPAddress.Loopback` only.
 
 ## Updates (publisher -> every PC)
-- Release = `latest.json` + `StartVR-vX.Y.Z.zip` at the update source, plus `StartVR.exe`
-  (the one file for a PC; updates never use it). v1.2.0 called it `StartVR-Setup.exe`.
-  `latest.json`: product, version, file, sha256, size, notes, published,
+- Release = `latest.json` + `StartVR-vX.Y.Z.zip` + `StartVR-App-vX.Y.Z.exe` at the update source, plus
+  `StartVR.exe` (the one file for a PC; updates never use it). v1.2.0 called it `StartVR-Setup.exe`.
+  `latest.json`: product, version, file, sha256, size, app (informational), notes, published,
   signature = base64 RSA-SHA256 (PKCS#1 v1.5) over the lower-cased text
   `"StartVR-update\n<version>\n<file>\n<sha256>"` (same function in both scripts).
 - Client (`Update-StartVR.ps1`): reads source (URL via Invoke-WebRequest TLS1.2,
@@ -154,9 +158,12 @@ reports `[NEEDS FIX]` (`Need`) and changes nothing.
   refuses while SteamVR runs, downloads, checks SHA-256, unpacks with entry
   checks (only `StartVR/...`, no `..`, allowed extensions, <5 MB each), checks the
   inner `$StartVRVersion` matches and every .ps1 parses, backs up current kit
-  files to `update-backups\v<ver>_<time>` (3 kept), runs the NEW
-  `Start-VR.ps1 -Install -NoUpdate`, verifies the installed Start-VR.ps1 hash,
-  restores the backup on any failure. Log: `logs\update-<date>.log`.
+  files + `Start VR.exe` to `update-backups\v<ver>_<time>` (3 kept), downloads the pinned app
+  into `<staging>\launcher\StartVR-App.exe` (checked against the pin; on failure it carries on and
+  Install builds the app), runs the NEW `Start-VR.ps1 -Install -NoUpdate`, verifies the installed
+  Start-VR.ps1 hash, restores the backup on any failure. Log: `logs\update-<date>.log`.
+- "Up to date" + the installed `Start VR.exe` isn't the pinned file (installed by a v1.2/1.3 updater,
+  or the download failed) -> `Repair-App` fetches and puts in the pinned app (SteamVR closed only).
 - `Start-VR.ps1` default mode runs `Update-StartVR.ps1 -Auto` (hidden, 2 min
   max) only when running from the install folder, SteamVR closed, `$AutoUpdate`;
   exit 10 -> re-runs the new installed Start-VR.ps1 with `-NoUpdate`.
@@ -168,6 +175,19 @@ reports `[NEEDS FIX]` (`Need`) and changes nothing.
   the source is `https://github.com/OWNER/REPO/releases/latest/download`.
 - Losing the private key = PCs can't be updated until they get a zip with the
   new `update-key.xml` (`-InitKey -ForceNewKey`).
+## Antivirus (Windows Defender false positives)
+In v1.3.0 Defender's machine-learning scan flagged the app built on each PC as
+`Trojan:Win32/Bearfoos.A!ml` (seen on the dev PC). Not malware: an unknown, unsigned,
+freshly compiled exe that runs hidden PowerShell looks like a dropper to its ML. v1.4.0 therefore:
+- ships ONE ready-made app (same SHA-256 on every PC) with its own icon and version info, so it
+  can be reported to Microsoft once (https://www.microsoft.com/en-us/wdsi/filesubmission, needs
+  the publisher's Microsoft account) and that covers every PC; reputation builds per hash;
+- StartVR.exe no longer starts PowerShell itself (the installed app does, via `/runinstall`);
+- no `cmd /c ping ... & del` self-delete on uninstall (`-WaitForPid` hand-over instead).
+Don't go back to compiling the app per PC except as the fallback. Real cure if it keeps happening:
+a code-signing certificate (e.g. Azure Trusted Signing) for the app and StartVR.exe.
+After each release, submit the new `StartVR-App-vX.Y.Z.exe` and `StartVR.exe` if Defender flags them.
+
 ## SAFETY RULES - do not weaken these
 The user explicitly asked that the kit never be destructive. Every change must keep:
 1. **Never delete user data.** It only removes its own files: old logs/backups matching its own
@@ -200,7 +220,7 @@ The user explicitly asked that the kit never be destructive. Every change must k
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\Test-StartVR.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File Start-VR.ps1 -CheckOnly
 ```
-- The self-tests (116 checks, incl. the app `/autotest`) are safe on any PC. Debug/updater tests use the simulator, a temp
+- The self-tests (125 checks, incl. the app `/autotest`) are safe on any PC. Debug/updater tests use the simulator, a temp
   copy of the kit, temp keys and a temp folder as update source. They use a temp folder, a copy of the
   SteamVR settings and throwaway `HKCU\Software\StartVR-SelfTest*` keys,
   and never launch VR software. Install/uninstall tests are skipped if
