@@ -54,9 +54,8 @@ try {
         $e2 = $null; $t2 = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($ps.FullName, [ref]$t2, [ref]$e2)
         Check "$($ps.Name) parses without errors" ($e2.Count -eq 0)
     }
-    $kit = 'Start-VR.ps1', 'Start VR.bat', 'Restart VR.bat', 'Check VR Setup.bat', 'Install Start VR.bat', 'Uninstall Start VR.bat', 'README.txt',
-           'Debug-VR.ps1', 'Debug VR.bat', 'debug\TrackingProbe.cs', 'debug\debug-view.html', 'Update-StartVR.ps1', 'Update Start VR.bat',
-           'update-source.txt', 'tools\Publish-Update.ps1'
+    $kit = 'Start-VR.ps1', 'README.txt', 'Debug-VR.ps1', 'debug\TrackingProbe.cs', 'debug\debug-view.html', 'Update-StartVR.ps1',
+           'update-source.txt', 'launcher\Launcher.cs', 'tools\Publish-Update.ps1', 'tools\Setup.cs'
     $missing = @($kit | Where-Object { -not (Test-Path (Join-Path $kitDir $_)) })
     Check 'All kit files present' ($missing.Count -eq 0)
     $missing | ForEach-Object { Write-Host "        missing: $_" -ForegroundColor Red }
@@ -66,7 +65,7 @@ try {
     # Load the script's functions and selected settings WITHOUT running its main code.
     $fns = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false) | ForEach-Object { $_.Extent.Text }
     . ([scriptblock]::Create($fns -join "`n`n"))
-    $wanted = 'ViveDriverPattern', 'AlwaysOnDriverPattern', 'OtherHeadsetDriverPattern', 'VrProcessNames', 'Skip', 'KitFiles'
+    $wanted = 'ViveDriverPattern', 'AlwaysOnDriverPattern', 'OtherHeadsetDriverPattern', 'VrProcessNames', 'Skip', 'KitFiles', 'LauncherNames', 'OldKitFiles'
     $assigns = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] }, $false) |
                Where-Object { $_.Left.Extent.Text -match ('^\$(script:)?(' + ($wanted -join '|') + ')$') -and $_.Parent -eq $ast.EndBlock }
     foreach ($a in $assigns) { . ([scriptblock]::Create($a.Extent.Text)) }
@@ -221,7 +220,13 @@ try {
         Set-Content $stray 'echo stray'
         try { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Script -Install -InstallDir $inst -ShortcutDir $sc *> $null }
         finally { Remove-Item $stray -ErrorAction SilentlyContinue }
-        Check 'installer copied the kit'                ((Test-Path (Join-Path $inst 'Start-VR.ps1')) -and (Test-Path (Join-Path $inst 'Start VR.bat')))
+        Check 'installer copied the kit'                ((Test-Path (Join-Path $inst 'Start-VR.ps1')) -and (Test-Path (Join-Path $inst 'launcher\Launcher.cs')))
+        Check 'installer built all 6 .exe launchers on this PC' (@($LauncherNames | Where-Object { -not (Test-Path (Join-Path $inst "$_.exe")) }).Count -eq 0)
+        Check 'icons open the .exe launchers (no .bat files)' ($script:Shell.CreateShortcut((Join-Path $sc 'Restart VR.lnk')).TargetPath -eq (Join-Path $inst 'Restart VR.exe'))
+        $appKey = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { (Get-ItemProperty $_.PSPath).InstallLocation -eq $inst }
+        Check 'test install got its OWN Settings > Apps entry (not the real "StartVR" one)' ($appKey -and $appKey.PSChildName -like 'StartVR-*' -and (Get-ItemProperty $appKey.PSPath).UninstallString -like '*Uninstall Start VR.exe*')
+        $chk = '' | & (Join-Path $inst 'Check VR Setup.exe') -InstallDir (Join-Path $root 'checkmode2') 2>&1 | Out-String
+        Check '"Check VR Setup.exe" runs the check' ($chk -match 'VR setup check \(no changes will be made\)' -and -not (Test-Path (Join-Path $root 'checkmode2')))
         Check 'installer did NOT copy unrelated files'  (-not (Test-Path (Join-Path $inst 'zz-stray-test-file.bat')))
         Check 'existing foreign shortcut left alone'    ($script:Shell.CreateShortcut((Join-Path $sc 'Start VR.lnk')).TargetPath -like '*notepad.exe')
         Check 'Restart VR shortcut created'             (Test-Path (Join-Path $sc 'Restart VR.lnk'))
@@ -236,6 +241,8 @@ try {
         $xrBefore = (Get-ItemProperty 'HKLM:\SOFTWARE\Khronos\OpenXR\1' -ErrorAction SilentlyContinue).ActiveRuntime
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Script -Uninstall -InstallDir $inst -ShortcutDir $sc *> $null
         Check 'uninstall removed the scripts'            (-not (Test-Path (Join-Path $inst 'Start-VR.ps1')))
+        Check 'uninstall removed the .exe launchers'     (@(Get-ChildItem $inst -Filter '*.exe' -ErrorAction SilentlyContinue).Count -eq 0)
+        Check 'uninstall removed its Settings > Apps entry' (-not (Test-Path $appKey.PSPath))
         Check 'uninstall kept user data (backups)'       (Test-Path (Join-Path $inst 'calibration-backups\keepme.txt'))
         Check 'uninstall removed only OUR shortcut'      ((Test-Path (Join-Path $sc 'Start VR.lnk')) -and -not (Test-Path (Join-Path $sc 'Restart VR.lnk')))
         Check 'uninstall left an OpenXR runtime it did not set alone' ($xrBefore -eq (Get-ItemProperty 'HKLM:\SOFTWARE\Khronos\OpenXR\1' -ErrorAction SilentlyContinue).ActiveRuntime)
@@ -381,6 +388,8 @@ try {
         $v0 = Get-InstVersion
         Check 'installed from the published zip (incl. Debug VR shortcut and update key)' ($v0 -and (Test-Path (Join-Path $sc2 'Debug VR.lnk')) -and (Test-Path (Join-Path $inst2 'update-key.xml')) -and (Test-Path (Join-Path $inst2 'debug\TrackingProbe.cs')))
         Set-Content (Join-Path $inst2 'StartVR.local.ps1') '# my local settings'
+        Set-Content (Join-Path $inst2 'Start VR.bat') '@echo old v1.1 launcher'
+        Set-Content (Join-Path $inst2 'someone-elses.bat') '@echo not ours'
 
         $r = Invoke-Update @()
         Check 'no update published yet -> "could not reach" / nothing installed' ($r.Code -ne 10 -and (Get-InstVersion) -eq $v0)
@@ -392,6 +401,8 @@ try {
         $r = Invoke-Update @()
         Check 'signed update installs (exit 10)' ($r.Code -eq 10 -and (Get-InstVersion) -eq '9.0.1')
         Check 'update kept StartVR.local.ps1' (([IO.File]::ReadAllText((Join-Path $inst2 'StartVR.local.ps1'))).Trim() -eq '# my local settings')
+        Check 'update removed our old .bat launcher but nothing else' (-not (Test-Path (Join-Path $inst2 'Start VR.bat')) -and (Test-Path (Join-Path $inst2 'someone-elses.bat')))
+        Check 'update rebuilt the .exe launchers' (Test-Path (Join-Path $inst2 'Start VR.exe'))
         Check 'update backed up the previous version' (@(Get-ChildItem (Join-Path $inst2 'update-backups') -Directory).Count -eq 1)
         Check 'update staging cleaned up' (-not (Test-Path (Join-Path $inst2 'update-staging')))
         $r = Invoke-Update @()
@@ -438,6 +449,19 @@ try {
         $r = Invoke-Update @('-Rollback')
         Check 'manual rollback restores the version before the update' ($r.Code -eq 0 -and (Get-InstVersion) -eq $v0)
 
+        # StartVR-Setup.exe (built by the publisher with the release zip inside)
+        $setup = Join-Path $out1 'StartVR-Setup.exe'
+        Check 'publisher builds StartVR-Setup.exe' (Test-Path $setup)
+        if (Test-Path $setup) {
+            $inst3 = Join-Path $root 'inst3'; $sc3 = Join-Path $root 'sc3'; New-Item -ItemType Directory $sc3 -Force | Out-Null
+            $sp = Start-Process $setup -ArgumentList "/quiet /installdir `"$inst3`" /shortcutdir `"$sc3`"" -Wait -PassThru
+            Check 'StartVR-Setup.exe installs everything (scripts, launchers, icons, setup log)' ($sp.ExitCode -eq 0 -and (Test-Path (Join-Path $inst3 'Start-VR.ps1')) -and
+                (Test-Path (Join-Path $inst3 'Start VR.exe')) -and (Test-Path (Join-Path $sc3 'Start VR.lnk')) -and @(Get-ChildItem (Join-Path $inst3 'logs') -Filter 'setup-*.log').Count -eq 1)
+            '' | & (Join-Path $inst3 'Uninstall Start VR.exe') -InstallDir $inst3 -ShortcutDir $sc3 *> $null
+            Start-Sleep -Seconds 4
+            Check 'Uninstall Start VR.exe removes everything incl. itself' (-not (Test-Path (Join-Path $inst3 'Start-VR.ps1')) -and @(Get-ChildItem $inst3 -Filter '*.exe').Count -eq 0 -and @(Get-ChildItem $sc3).Count -eq 0)
+        }
+
         # a PC with a different trusted key refuses releases signed by another key
         $keys2 = Join-Path $root 'keys2'
         $rsa2 = New-Object Security.Cryptography.RSACryptoServiceProvider 2048; $rsa2.PersistKeyInCsp = $false
@@ -457,6 +481,9 @@ catch {
 finally {
     foreach ($p in $dummyProcs) { try { if (-not $p.HasExited) { $p.Kill() } } catch { } }
     foreach ($k in $testKeys) { if (Test-Path $k) { Remove-Item $k -Recurse -ErrorAction SilentlyContinue } }
+    Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
+        Where-Object { $_.PSChildName -like 'StartVR-*' -and "$((Get-ItemProperty $_.PSPath).InstallLocation)" -like "$root*" } |
+        Remove-Item -Recurse -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
     Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
 }

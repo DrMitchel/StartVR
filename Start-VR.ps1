@@ -54,7 +54,7 @@ param(
     [string[]]$ShortcutDir = @()    # advanced: default is Desktop + Start Menu
 )
 
-$StartVRVersion = '1.1.0'          # bump on every change; see CHANGELOG.md
+$StartVRVersion = '1.2.0'          # bump on every change; see CHANGELOG.md
 
 # ------------------------------------------------------------------
 # Settings. The defaults work on any PC. For a PC that needs something
@@ -100,10 +100,13 @@ $script:CalKey     = 'HKCU:\Software\OpenVR-SpaceCalibrator'
 $script:CalKeyReg  = 'HKCU\Software\OpenVR-SpaceCalibrator'
 $script:CalDir     = Join-Path $InstallDir 'calibration-backups'
 $script:StateFile  = Join-Path $InstallDir 'original-settings.json'
-$script:KitFiles   = 'Start-VR.ps1', 'Start VR.bat', 'Restart VR.bat', 'Check VR Setup.bat',
-                     'Install Start VR.bat', 'Uninstall Start VR.bat', 'README.txt',
-                     'Debug-VR.ps1', 'Debug VR.bat', 'debug\TrackingProbe.cs', 'debug\debug-view.html',
-                     'Update-StartVR.ps1', 'Update Start VR.bat', 'update-source.txt', 'update-key.xml'
+$script:KitFiles   = 'Start-VR.ps1', 'README.txt', 'Debug-VR.ps1', 'debug\TrackingProbe.cs', 'debug\debug-view.html',
+                     'Update-StartVR.ps1', 'update-source.txt', 'update-key.xml', 'launcher\Launcher.cs'
+# .exe files built on each PC from launcher\Launcher.cs (the file name decides what each one does)
+$script:LauncherNames = 'Start VR', 'Restart VR', 'Check VR Setup', 'Debug VR', 'Update Start VR', 'Uninstall Start VR'
+# .bat files of v1.0/1.1 - removed from the install folder on install/update
+$script:OldKitFiles = 'Start VR.bat', 'Restart VR.bat', 'Check VR Setup.bat', 'Install Start VR.bat', 'Uninstall Start VR.bat',
+                      'Debug VR.bat', 'Update Start VR.bat'
 $script:LogFile    = $null
 $script:Utf8NoBom  = New-Object Text.UTF8Encoding $false
 
@@ -708,8 +711,48 @@ function Get-ShortcutFolders {
     return @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))
 }
 function Test-OurShortcut([string]$lnkPath) {
-    $t = $script:Shell.CreateShortcut($lnkPath).TargetPath
-    return ($t -and $t -like "$InstallDir\*")
+    $l = $script:Shell.CreateShortcut($lnkPath)
+    return (($l.TargetPath -and $l.TargetPath -like "$InstallDir\*") -or ($l.Arguments -and $l.Arguments -like "*$InstallDir\*"))
+}
+
+# Apps & features entry (per user). The default install uses the key "StartVR";
+# any other install folder (tests) gets its own key so it can never touch the real one.
+function Get-UninstallKey {
+    $name = 'StartVR'
+    if ($InstallDir.TrimEnd('\') -ine (Join-Path $env:LOCALAPPDATA 'StartVR')) {
+        $sha = [Security.Cryptography.SHA1]::Create()
+        $name += '-' + (($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($InstallDir.ToLowerInvariant())) | Select-Object -First 4 | ForEach-Object { $_.ToString('x2') }) -join '')
+    }
+    return "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$name"
+}
+
+# Compiles launcher\Launcher.cs ON THIS PC into the .exe files behind the
+# icons (no downloaded .exe, so no Windows warning). Returns $true if all built.
+function Build-Launchers {
+    $src = Join-Path $InstallDir 'launcher\Launcher.cs'
+    if (-not (Test-Path $src)) { return $false }
+    $tmp = Join-Path $InstallDir 'launcher\launcher.tmp.exe'
+    try {
+        $cp = New-Object CodeDom.Compiler.CompilerParameters
+        $cp.GenerateExecutable = $true
+        $cp.OutputAssembly = $tmp
+        $cp.CompilerOptions = '/target:exe /optimize+'
+        [void]$cp.ReferencedAssemblies.Add('System.dll')
+        $r = (New-Object Microsoft.CSharp.CSharpCodeProvider).CompileAssemblyFromSource($cp, [IO.File]::ReadAllText($src))
+        if ($r.Errors.HasErrors -or -not (Test-Path $tmp)) { Write-Log 'WARN' ('Launcher build failed: ' + (($r.Errors | ForEach-Object { $_.ErrorText }) -join '; ')); return $false }
+        $ok = $true
+        foreach ($n in $script:LauncherNames) {
+            $dst = Join-Path $InstallDir "$n.exe"
+            if (Test-Path $dst) {
+                try { Remove-Item $dst -Force -ErrorAction Stop }
+                catch { try { Rename-Item $dst ("$n.exe.old-{0}" -f [DateTime]::Now.Ticks) -ErrorAction Stop } catch { $ok = $false; continue } }   # in use: move aside
+            }
+            Copy-Item $tmp $dst -Force
+        }
+        Get-ChildItem $InstallDir -Filter '*.exe.old-*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        return $ok
+    } catch { Write-Log 'WARN' "Launcher build failed: $($_.Exception.Message)"; return $false }
+    finally { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
 }
 
 function Install-StartVR($S) {
@@ -725,6 +768,10 @@ function Install-StartVR($S) {
         }
     }
     foreach ($f in $script:KitFiles) { $p = Join-Path $InstallDir $f; if (Test-Path $p) { Unblock-File $p -ErrorAction SilentlyContinue } }
+    foreach ($f in $script:OldKitFiles) { $p = Join-Path $InstallDir $f; if (Test-Path $p) { Remove-Item $p -ErrorAction SilentlyContinue } }   # our old .bat files (v1.0/1.1)
+
+    $exes = Build-Launchers
+    if (-not $exes) { Info 'Could not build the .exe launchers on this PC - the icons start PowerShell directly instead.' }
 
     $icon = $null
     foreach ($cand in (Join-Path $S.SteamVR 'bin\win64\vrmonitor.exe'), (Join-Path $S.SteamVR 'bin\win32\vrmonitor.exe')) {
@@ -733,22 +780,42 @@ function Install-StartVR($S) {
     $made = @()
     foreach ($folder in Get-ShortcutFolders) {
         if (-not $folder -or -not (Test-Path $folder)) { continue }
-        foreach ($sc in @(@{ N = 'Start VR';   B = 'Start VR.bat';   D = 'Repair and start VIVE Hub + SteamVR + Space Calibrator' },
-                          @{ N = 'Restart VR'; B = 'Restart VR.bat'; D = 'Restart SteamVR and VR apps from a clean state' },
-                          @{ N = 'Debug VR';   B = 'Debug VR.bat';   D = 'Live tracking view and diagnosis (read-only)' })) {
+        foreach ($sc in @(@{ N = 'Start VR';   A = '';           P = 'Start-VR.ps1'; D = 'Repair and start VIVE Hub + SteamVR + Space Calibrator' },
+                          @{ N = 'Restart VR'; A = ' -Restart';  P = 'Start-VR.ps1'; D = 'Restart SteamVR and VR apps from a clean state' },
+                          @{ N = 'Debug VR';   A = '';           P = 'Debug-VR.ps1'; D = 'Simple live tracking check (read-only)' })) {
             $path = Join-Path $folder "$($sc.N).lnk"
             if ((Test-Path $path) -and -not (Test-OurShortcut $path)) {
                 Info "A different '$($sc.N)' shortcut already exists in $folder - left it alone."
                 continue
             }
             $lnk = $script:Shell.CreateShortcut($path)
-            $lnk.TargetPath       = Join-Path $InstallDir $sc.B
+            $exe = Join-Path $InstallDir "$($sc.N).exe"
+            if ($exes -and (Test-Path $exe)) { $lnk.TargetPath = $exe; $lnk.Arguments = '' }
+            else {
+                $lnk.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+                $lnk.Arguments  = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $InstallDir $sc.P)`"$($sc.A)"
+            }
             $lnk.WorkingDirectory = $InstallDir
             $lnk.Description      = $sc.D
             if ($icon) { $lnk.IconLocation = "$icon,0" }
             $lnk.Save()
             $made += $path
         }
+    }
+
+    # Settings > Apps: "Start VR" with an Uninstall button
+    $uninst = Join-Path $InstallDir 'Uninstall Start VR.exe'
+    if ($exes -and (Test-Path $uninst)) {
+        try {
+            $key = Get-UninstallKey
+            if (-not (Test-Path $key)) { New-Item -Path $key | Out-Null }
+            $vals = @{ DisplayName = 'Start VR'; DisplayVersion = $StartVRVersion; Publisher = 'Start VR'; InstallLocation = $InstallDir;
+                       UninstallString = "`"$uninst`""; Comments = 'One-click SteamVR launcher for VIVE Focus Vision + Index controllers' }
+            if ($icon) { $vals.DisplayIcon = "$icon,0" }
+            foreach ($k in $vals.Keys) { Set-ItemProperty -Path $key -Name $k -Value $vals[$k] }
+            Set-ItemProperty -Path $key -Name NoModify -Value 1 -Type DWord
+            Set-ItemProperty -Path $key -Name NoRepair -Value 1 -Type DWord
+        } catch { Info "Could not add Start VR to Settings > Apps: $($_.Exception.Message)" }
     }
     Ok "Installed to $InstallDir"
     if ($made.Count) { Ok ('Shortcuts created: ' + ($made -join ', ')) }
@@ -787,18 +854,24 @@ function Uninstall-StartVR {
             if ((Test-Path $path) -and (Test-OurShortcut $path)) { Remove-Item $path; Fixed "Removed shortcut $path" }
         }
     }
-    foreach ($f in $script:KitFiles) {
+    # Apps & features entry - only if it points at this install
+    $key = Get-UninstallKey
+    if ((Test-Path $key) -and ((Get-ItemProperty $key -ErrorAction SilentlyContinue).InstallLocation -ieq $InstallDir)) { Remove-Item $key -Recurse; Fixed 'Removed Start VR from Settings > Apps' }
+
+    foreach ($f in @($script:KitFiles) + @($script:OldKitFiles) + @($script:LauncherNames | ForEach-Object { "$_.exe" })) {
         $p = Join-Path $InstallDir $f
-        if (Test-Path $p) { Remove-Item $p -ErrorAction SilentlyContinue }
+        if (Test-Path $p) { Remove-Item $p -ErrorAction SilentlyContinue }   # the running "Uninstall Start VR.exe" deletes itself afterwards
     }
-    $dbg = Join-Path $InstallDir 'debug'
-    if ((Test-Path $dbg) -and -not (Get-ChildItem $dbg -Force)) { Remove-Item $dbg -ErrorAction SilentlyContinue }   # only if empty
+    Get-ChildItem $InstallDir -Filter '*.exe.old-*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    foreach ($d in 'debug', 'launcher') {
+        $dir = Join-Path $InstallDir $d
+        if ((Test-Path $dir) -and -not (Get-ChildItem $dir -Force)) { Remove-Item $dir -ErrorAction SilentlyContinue }   # only if empty
+    }
     if (Test-Path $script:StateFile) { Remove-Item $script:StateFile -ErrorAction SilentlyContinue }
     Ok 'Start VR removed.'
     Info "Kept (your data): calibration backups, SteamVR settings backups, debug reports, update backups and logs in $InstallDir"
     Info 'Kept: SteamVR settings as they are now. The untouched original is Steam\config\steamvr.vrsettings.startvr-original'
 }
-
 # ==================================================================
 # Main
 # ==================================================================

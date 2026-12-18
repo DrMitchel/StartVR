@@ -2,6 +2,16 @@
 
 Bump `$StartVRVersion` in `Start-VR.ps1` with every change.
 
+## 1.2.0 - 2026-12-18
+- **No more .bat files.** New PCs get one file, `StartVR-Setup.exe` (built with every
+  release, the kit embedded): double-click, one "Start VR is installed" message.
+- The Start VR / Restart VR / Debug VR icons now open small .exe launchers that are
+  compiled on each PC from `launcher\Launcher.cs` (no downloaded .exe, no SmartScreen
+  warning). Also: Check VR Setup.exe, Update Start VR.exe, Uninstall Start VR.exe.
+- Start VR appears in Settings > Apps and uninstalls from there.
+- Updating from 1.1.0 removes the old .bat files and rebuilds the icons.
+- Self-tests: 104 checks.
+
 ## 1.1.0 - 2026-12-18
 - **Debug VR** (`Debug-VR.ps1`, `Debug VR.bat`, `debug\`): read-only live
   tracking view in the browser (top + side view, trails, per-device status,

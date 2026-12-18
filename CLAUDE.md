@@ -4,7 +4,7 @@ Read this before changing anything. `README.txt` is the end-user guide;
 this file is for whoever (human or Claude) edits the kit.
 
 ## What this is
-A one-click, self-healing launcher (Windows PowerShell 5.1 + .bat wrappers)
+A one-click, self-healing launcher (Windows PowerShell 5.1 + small .exe launchers, no .bat files)
 for this exact VR setup:
 
 - **HTC VIVE Focus Vision** in **DisplayPort mode**, bridged to SteamVR by
@@ -22,11 +22,12 @@ setup**, with no re-setup and no recalibration after crashes or restarts.
 | File | Purpose |
 |---|---|
 | `Start-VR.ps1` | Everything. Modes: default (repair + launch + watchdog), `-Restart`, `-CheckOnly`, `-Install`, `-Uninstall`, `-Watch` (internal). |
-| `Start VR.bat`, `Restart VR.bat`, `Check VR Setup.bat`, `Install Start VR.bat`, `Uninstall Start VR.bat` | Double-click wrappers (`-ExecutionPolicy Bypass`). Must be CRLF. |
-| `Debug-VR.ps1`, `Debug VR.bat` | Read-only live tracking diagnostics (see "Debug VR" below). `-Simulate`, `-NoBrowser`, `-DurationSeconds`, `-Port`. |
+| `launcher/Launcher.cs` | Source of the icons' .exe files. `-Install` compiles it **on each PC** (`Build-Launchers`, CodeDom, so no downloaded .exe and no SmartScreen warning) and copies it as `Start VR.exe`, `Restart VR.exe`, `Check VR Setup.exe`, `Debug VR.exe`, `Update Start VR.exe`, `Uninstall Start VR.exe` (`$script:LauncherNames`). The exe's own file name picks the script + switch; extra args are passed on. If the build fails the shortcuts point at powershell.exe directly. |
+| `tools/Setup.cs` | `StartVR-Setup.exe` (built by the publisher with the release zip embedded as resource `kit.zip`): extracts to %TEMP%, runs `Start-VR.ps1 -Install -NoUpdate` hidden, shows one MessageBox (problems = the `[!!]` lines), saves `logs\setup-*.log`. `/quiet /installdir /shortcutdir` for tests. |
+| `Debug-VR.ps1` | Read-only live tracking diagnostics (see "Debug VR" below). `-Simulate`, `-NoBrowser`, `-DurationSeconds`, `-Port`. |
 | `debug/TrackingProbe.cs` | C# (compiled at runtime by `Add-Type`): OpenVR binding, sampler, glitch analyzer, simulator, 127.0.0.1 web server. **Must stay C# 5** (PS 5.1 compiler). |
 | `debug/debug-view.html` | The live page (self-contained, no CDN; polls `/state`). |
-| `Update-StartVR.ps1`, `Update Start VR.bat` | Signed self-update (`-CheckOnly`, `-Rollback`, `-Auto` = used by Start VR, exit 10 = updated). |
+| `Update-StartVR.ps1` | Signed self-update (`-CheckOnly`, `-Rollback`, `-Auto` = used by Start VR, exit 10 = updated). |
 | `update-source.txt` | First non-# line = where updates come from (URL base or folder/UNC). |
 | `update-key.xml` | Publisher's RSA **public** key. No key = updates refused. |
 | `tools/Publish-Update.ps1` | Publisher only: `-InitKey`, `-SetSource`, `-Output` (build + sign), `-GitHubRepo`. Not installed. |
@@ -39,6 +40,11 @@ setup**, with no re-setup and no recalibration after crashes or restarts.
 `%LOCALAPPDATA%\StartVR` and what `-Uninstall` removes. If you add a
 runtime file, add it there (sub-folder paths like `debug\x` work). `tests/`,
 `tools/`, `CLAUDE.md` and `CHANGELOG.md` are dev files and are deliberately not installed.
+**No .exe files in the kit or the update zip** (the updater only accepts text files, and
+older updaters in the field would refuse them): launchers are built on each PC.
+`-Install` also removes our old v1.0/1.1 `.bat` files (`$script:OldKitFiles`, exact names only)
+and registers `HKCU\...\Uninstall\StartVR` (Settings > Apps); a non-default `-InstallDir`
+(tests) gets its own `StartVR-<hash>` key so tests never touch the real entry.
 `Debug-VR.ps1` and `Update-StartVR.ps1` reuse Start-VR.ps1's functions by dot-sourcing it
 with `-LoadOnly` (returns before main). Careful: dot-sourcing re-binds Start-VR.ps1's
 parameters in the caller's scope (Update-StartVR saves/restores its own `-CheckOnly`).
@@ -117,7 +123,8 @@ parameters in the caller's scope (Update-StartVR saves/restores its own `-CheckO
   `/reset`, `/test`, `/stoptest`. TcpListener on `IPAddress.Loopback` only.
 
 ## Updates (publisher -> every PC)
-- Release = `latest.json` + `StartVR-vX.Y.Z.zip` at the update source.
+- Release = `latest.json` + `StartVR-vX.Y.Z.zip` at the update source, plus `StartVR-Setup.exe`
+  (for new PCs only; updates never use it).
   `latest.json`: product, version, file, sha256, size, notes, published,
   signature = base64 RSA-SHA256 (PKCS#1 v1.5) over the lower-cased text
   `"StartVR-update\n<version>\n<file>\n<sha256>"` (same function in both scripts).
@@ -170,7 +177,7 @@ The user explicitly asked that the kit never be destructive. Every change must k
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\Test-StartVR.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File Start-VR.ps1 -CheckOnly
 ```
-- The self-tests (93 checks) are safe on any PC. Debug/updater tests use the simulator, a temp
+- The self-tests (104 checks) are safe on any PC. Debug/updater tests use the simulator, a temp
   copy of the kit, temp keys and a temp folder as update source. They use a temp folder, a copy of the
   SteamVR settings and throwaway `HKCU\Software\StartVR-SelfTest*` keys,
   and never launch VR software. Install/uninstall tests are skipped if
@@ -185,8 +192,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Start-VR.ps1 -CheckOnly
   script-scope variables they need, and stub `Get-VRServer`.
 
 ## PowerShell 5.1 gotchas (all hit during development)
-- **Keep .ps1/.bat files pure ASCII.** PS 5.1 reads BOM-less files as ANSI, so em dashes etc. break parsing.
-- **.bat files must be CRLF.**
+- **Keep .ps1/.cs files pure ASCII.** PS 5.1 reads BOM-less files as ANSI, so em dashes etc. break parsing.
+- Keep all text files CRLF (the publisher checks).
 - Passing `$null` to a .NET `string` parameter sends `""`. Use `[NullString]::Value` (bug found in `[IO.File]::Replace`).
 - `Get-Content -Raw` reads BOM-less UTF-8 as ANSI. Use `[IO.File]::ReadAllText($p, [Text.Encoding]::UTF8)`.
 - Write UTF-8 *without* BOM: `New-Object Text.UTF8Encoding $false`.
@@ -233,3 +240,4 @@ Verify these on the real VR PC and update this list:
   instead of fixed waits.
 - Base-station power management over PC Bluetooth.
 - Optional start at Windows login.
+- Sign StartVR-Setup.exe with a code-signing certificate (removes the SmartScreen warning).

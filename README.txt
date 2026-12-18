@@ -8,13 +8,14 @@ Space Calibrator and VRCFaceTracking are found automatically.
 
 INSTALL (once per PC)
 ---------------------
-1. Copy this folder to the PC (USB stick, network share, anything).
-2. Double-click "Install Start VR".
-   - Installs to %LOCALAPPDATA%\StartVR
+1. Double-click "StartVR-Setup.exe" (from the GitHub release page, or the
+   copy you were sent). One message tells you when it's done.
+   If Windows says "Windows protected your PC": More info > Run anyway.
+   - Installs to %LOCALAPPDATA%\StartVR (no admin needed)
    - Adds "Start VR", "Restart VR" and "Debug VR" to the Desktop and Start Menu
+   - Adds "Start VR" to Settings > Apps (that's also where you uninstall it)
    - Checks the PC and lists anything that needs attention.
-   If Windows SmartScreen warns about the .bat: More info > Run anyway.
-3. Calibrate Space Calibrator once (see TRACKING below). From then on the
+2. Calibrate Space Calibrator once (see TRACKING below). From then on the
    calibration is backed up and restored automatically.
 
 
@@ -40,7 +41,7 @@ What happens:
   (After 3 crashes in 15 minutes it stops and shows a message, so it can
   never loop forever.)
 
-Start VR also installs signed updates by itself (see UPDATES), so you never need a new zip.
+Start VR also installs signed updates by itself (see UPDATES), so you never need to send a new setup file.
 
 Something weird mid-session?  Double-click  RESTART VR.
 It closes SteamVR, Space Calibrator and the companion apps, and starts them
@@ -94,17 +95,18 @@ How to use it
     is helping you.
   - Helpers: "Show details" has every number, the event log, the Walk test
     (red dots show WHERE tracking breaks) and the Headset IR test.
-    "Debug VR.bat" -Detailed prints everything in the black window too.
+    "Debug VR.exe" -Detailed prints everything in the black window too.
 Debug VR only reads tracking data: it never changes any setting, never
 starts SteamVR, and the page is only reachable from this PC.
-To try it without VR:  "Debug VR.bat" -Simulate   (fake devices + faults).
+To try it without VR:  "Debug VR.exe" -Simulate   (fake devices + faults).
 
 
 UPDATES
 -------
 Start VR checks for an update every time you start it (only while SteamVR
 is closed) and installs it by itself. "Update Start VR" does the same by
-hand; "Update Start VR.bat" -Rollback goes back to the previous version.
+hand (Start Menu, or "Update Start VR.exe" in %LOCALAPPDATA%\StartVR);
+"Update Start VR.exe" -Rollback goes back to the previous version.
 - Only updates signed by the kit's publisher are accepted (checked with the
   key in update-key.xml) and the download must match the signed checksum;
   anything else is refused.
@@ -137,8 +139,9 @@ SAFETY - what Start VR will and won't do
 
 UNINSTALL
 ---------
-Double-click "Uninstall Start VR" (in the original folder).
-- Removes the shortcuts and scripts.
+Settings > Apps > Start VR > Uninstall (or "Uninstall Start VR" in the Start Menu folder
+%LOCALAPPDATA%\StartVR).
+- Removes the shortcuts, scripts and programs.
 - Puts the OpenXR runtime and USB power setting back to what they were,
   but only if nothing else has changed them since.
 - Keeps your calibration backups, settings backups, debug reports and logs, and leaves the
@@ -230,7 +233,7 @@ See the top of Start-VR.ps1 for all options.
 CHANGING THE KIT (people or Claude)
 -----------------------------------
 Read CLAUDE.md first (how it works, safety rules, known unknowns), then run
-the safe self-tests after any change:
+the safe self-tests after any change (from the kit folder in PowerShell):
     powershell -NoProfile -ExecutionPolicy Bypass -File tests\Test-StartVR.ps1
 To send the change to every PC: bump the version, then publish it with
     tools\Publish-Update.ps1   (see the top of that file and CLAUDE.md).
